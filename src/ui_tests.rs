@@ -2758,7 +2758,8 @@ fn click_todo_nudge_icon(h: &mut H) {
             }
         }
     }
-    h.hover(point, 0.15);
+    h.hover(point, 0.6);
+    assert!(!h.app.open, "停在待办提醒上不应把岛展开");
     h.click(point);
 }
 

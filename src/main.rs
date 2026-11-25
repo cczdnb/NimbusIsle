@@ -409,8 +409,7 @@ impl eframe::App for Shell {
             let cover=self.app.offwork_cover();
             if cover {
                 if self.app.displays.is_empty() { self.app.displays=yunyu::display_layout::connected(); }
-                let display=yunyu::display_layout::selected(&self.app.displays,&self.app.settings.display_id);
-                if let Some(bounds)=display.map(|d|d.bounds) {
+                if let Some(bounds)=yunyu::display_layout::virtual_bounds(&self.app.displays) {
                     if let Some(window)=self.native.as_mut() { let _=window.cover_display(bounds); }
                 }
                 self.covering=true;
@@ -694,7 +693,10 @@ impl eframe::App for Shell {
             });
             if yunyu::desk_pet::sync(&mut self.app.settings.desk_pet, anchor.as_ref()) { self.app.settings.save(); }
             if show { ctx.request_repaint_after(Duration::from_millis(33)); }
-            if !self.hidden && self.app.settings.avoids_top_bar() && self.app.settings.top_bar_on_top && !self.app.settings.dock.is_side() {
+            if self.app.offwork_cover() {
+                let bounds:Vec<_>=self.app.displays.iter().map(|d|d.bounds).collect();
+                for bounds in bounds { native.keep_above_top_bar(bounds); }
+            } else if !self.hidden && self.app.settings.avoids_top_bar() && self.app.settings.top_bar_on_top && !self.app.settings.dock.is_side() {
                 if let Some(display)=yunyu::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
                     native.keep_above_top_bar(display.bounds);
                 }

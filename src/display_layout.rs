@@ -16,6 +16,13 @@ pub fn placement_bounds(display:&Display, avoid_top_bar:bool)->Bounds {
     b
 }
 
+/// 所有屏幕拼成的范围。最后几秒的黑屏倒数铺这一整块。
+pub fn virtual_bounds(displays:&[Display])->Option<Bounds> {
+    displays.iter().map(|d|d.bounds).reduce(|a,b|Bounds{
+        left:a.left.min(b.left),top:a.top.min(b.top),right:a.right.max(b.right),bottom:a.bottom.max(b.bottom),
+    })
+}
+
 pub fn selected<'a>(displays:&'a [Display],id:&str)->Option<&'a Display>{
     displays.iter().find(|d|!id.is_empty()&&d.id==id)
         .or_else(||displays.iter().find(|d|d.primary)).or_else(||displays.first())
@@ -195,6 +202,14 @@ mod top_bar_tests {
             let (x,y)=island_origin_offset(placement_bounds(&d,true),640.0,1.5,0.3).unwrap();
             assert_eq!((x,y-bar),island_origin_offset(m,640.0,1.5,0.3).unwrap(),"只下移，不改变水平位置");
         }
+    }
+    #[test]
+    fn countdown_cover_spans_every_monitor(){
+        let primary=Display{id:"p".into(),label:"p".into(),bounds:Bounds{left:0,top:0,right:1920,bottom:1080},work_top:48,primary:true};
+        let left=Display{id:"l".into(),label:"l".into(),bounds:Bounds{left:-2560,top:-200,right:0,bottom:1240},work_top:-200,primary:false};
+        assert_eq!(virtual_bounds(&[primary.clone()]).unwrap(),primary.bounds);
+        assert_eq!(virtual_bounds(&[primary.clone(),left]).unwrap(),Bounds{left:-2560,top:-200,right:1920,bottom:1240});
+        assert!(virtual_bounds(&[]).is_none());
     }
     #[test]
     fn missing_or_unreasonable_work_areas_are_ignored(){

@@ -488,6 +488,24 @@ impl crate::app::App {
         matches!(self.offwork.caption, FinaleCaption::Flash(_) | FinaleCaption::Black)
     }
 
+    fn cover_number_spots(&self, ui: &eframe::egui::Ui, screen: eframe::egui::Rect) -> Vec<(eframe::egui::Pos2, f32)> {
+        let fallback = vec![(screen.center(), (screen.height() * 0.42).clamp(96.0, 420.0))];
+        let Some(all) = crate::display_layout::virtual_bounds(&self.displays) else { return fallback; };
+        let ppp = ui.ctx().pixels_per_point().max(0.01);
+        let spots: Vec<_> = self.displays.iter().filter_map(|display| {
+            let bounds = display.bounds;
+            let center = eframe::egui::pos2(
+                ((bounds.left + bounds.right) as f32 / 2.0 - all.left as f32) / ppp,
+                ((bounds.top + bounds.bottom) as f32 / 2.0 - all.top as f32) / ppp,
+            );
+            screen.contains(center).then(|| {
+                let height = (bounds.bottom - bounds.top).max(1) as f32 / ppp;
+                (center, (height * 0.42).clamp(96.0, 420.0))
+            })
+        }).collect();
+        if spots.is_empty() { fallback } else { spots }
+    }
+
     fn dismiss_offwork_cover(&mut self) {
         self.offwork.finale = Finale::Done;
         self.offwork.caption = FinaleCaption::None;
@@ -525,14 +543,10 @@ impl crate::app::App {
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         if let FinaleCaption::Flash(second) = self.offwork.caption {
-            let size = (rect.height() * 0.42).clamp(96.0, 420.0);
-            painter.text(
-                rect.center(),
-                eframe::egui::Align2::CENTER_CENTER,
-                &second.to_string(),
-                theme::font(size, W::Bold),
-                Color32::WHITE,
-            );
+            let label = second.to_string();
+            for (center, size) in self.cover_number_spots(ui, rect) {
+                painter.text(center, eframe::egui::Align2::CENTER_CENTER, &label, theme::font(size, W::Bold), Color32::WHITE);
+            }
         } else if matches!(self.offwork.caption, FinaleCaption::Black) {
             let armed = matches!(self.offwork.finale, Finale::Black { until } if self.t > until - BLACK_HOLD + 0.25);
             let escape = ui.input(|input| input.key_pressed(eframe::egui::Key::Escape)) || escape_held();

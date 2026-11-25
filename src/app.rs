@@ -2200,13 +2200,14 @@ impl App {
         // 收起时右侧通知自己接收点击。光标停在上面不开始展开，避免图标淡掉后点不中。
         let stack_now=self.messenger_badge_rect(win,self.island_rect(win,self.w.pos,self.h.pos)).filter(|_|self.messenger_appear()<0.02);
         let on_stack=env.cursor.is_some_and(|c|stack_now.is_some_and(|r|r.contains(c)));
-        let inside=inside && !on_stack;
+        let on_nudge=env.cursor.is_some_and(|c|self.collapsed_nudge_rect(win,cx).is_some_and(|r|r.contains(c)));
+        let inside=inside && !on_stack && !on_nudge;
         let on_notice=env.cursor.is_some_and(|c|self.messenger_badge_rect(win,self.island_rect(win,self.w.pos,self.h.pos)).is_some_and(|r|r.contains(c)) || self.notice_rect(cx,top).is_some_and(|r|r.contains(c))||self.notice_details_rect(cx,top).is_some_and(|r|r.contains(c)));
         if !inside {
             self.hover_lock = false;
         }
         if env.cursor != self.last_cursor || ctx.input(|i| !i.events.is_empty()) {
-            if inside || on_stack || hovering_files || ctx.input(|i| !i.events.is_empty()) {
+            if inside || on_stack || on_nudge || hovering_files || ctx.input(|i| !i.events.is_empty()) {
                 self.last_input = env.t;
             }
             self.last_cursor = env.cursor;

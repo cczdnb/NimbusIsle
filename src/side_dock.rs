@@ -182,6 +182,42 @@ impl App {
             y += h;
         }
     }
+
+    /// 收起时待办提醒图标的屏幕范围，和点击热区一致。光标在这里时不触发展开。
+    pub(crate) fn collapsed_nudge_rect(&self, win: Rect, cx: f32) -> Option<Rect> {
+        if self.open || !self.nudge_icon_visible() { return None; }
+        if self.side() { return self.side_collapsed_nudge_rect(win); }
+        let layout = self.resident.current();
+        let slot = layout.x[crate::bar_layout::REMOTE_TODO]?;
+        let width = layout.widths.get(crate::bar_layout::REMOTE_TODO).copied().unwrap_or(crate::bar_layout::REMOTE_TODO_WIDTH);
+        let origin = self.content_origin(win);
+        let local_cx = cx - origin.x;
+        let fit = ((crate::app::WIN_W - 32.0) / self.resident.target.width).min(1.0);
+        let left = local_cx + slot - width / 2.0 - 2.0;
+        let map = |lx: f32, ly: f32| origin + Vec2::new((lx - local_cx) * fit + local_cx, (ly - 15.0) * fit + 15.0);
+        Some(Rect::from_min_max(map(left, 0.0), map(left + width + 4.0, 28.0)))
+    }
+
+    fn side_collapsed_nudge_rect(&self, win: Rect) -> Option<Rect> {
+        if self.effective_minimal() && self.t >= self.notification_bell_until { return None; }
+        let (bw, bh) = self.side_base_size(false);
+        let panel = self.island_rect(win, bw, bh);
+        let items = self.side_items();
+        let total: f32 = items.iter().map(|item| item.height(self.settings.clock_seconds)).sum();
+        let scale = ((SIDE_H - 24.0) / (total + 14.0)).min(1.0);
+        let cx = panel.width() / 2.0;
+        let mut y = (panel.height() - total) / 2.0;
+        for item in items {
+            let h = item.height(self.settings.clock_seconds);
+            let mid = y + h / 2.0;
+            if matches!(item, SideItem::RemoteTodo) {
+                let map = |lx: f32, ly: f32| panel.min + Vec2::new(cx + (lx - cx) * scale, panel.height() / 2.0 + (ly - panel.height() / 2.0) * scale);
+                return Some(Rect::from_min_max(map(cx - 12.0, mid - 12.0), map(cx + 12.0, mid + 12.0)));
+            }
+            y += h;
+        }
+        None
+    }
 }
 
 /// 竖排时间：「09:41」→ 「09」「41」；12 小时制去掉上午 / 下午等文字。
