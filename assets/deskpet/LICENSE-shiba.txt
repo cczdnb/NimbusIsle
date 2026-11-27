@@ -1,0 +1,9 @@
+Shiba Inu 3D model by Quaternius
+https://poly.pizza/m/y4wdQpg767
+https://quaternius.com
+
+License: CC0 1.0 Universal (public domain dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Attribution is not required by CC0; credited here with thanks.
+Local copy: assets/deskpet/models/shiba-inu.glb

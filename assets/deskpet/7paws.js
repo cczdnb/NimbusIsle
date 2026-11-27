@@ -68,6 +68,10 @@ const KEYS_104 = [
   K('PrintScreen', 'Prt', NAV_X, 0, 1, { accent: 'mod' }),
   K('ScrollLock', 'Scr', NAV_X + 1, 0, 1, { accent: 'mod' }),
   K('Pause', 'Pau', NAV_X + 2, 0, 1, { accent: 'mod' }),
+  K('AudioVolumeMute', '静', NUM_X, 0, 1, { accent: 'mod' }),
+  K('AudioVolumeDown', '音-', NUM_X + 1, 0, 1, { accent: 'mod' }),
+  K('AudioVolumeUp', '音+', NUM_X + 2, 0, 1, { accent: 'mod' }),
+  K('LaunchApp2', '计', NUM_X + 3, 0, 1, { accent: 'mod' }),
 
   K('Backquote', '`', 0, 1.25, 1, { accent: 'plain' }),
   K('Digit1', '1', 1, 1.25), K('Digit2', '2', 2, 1.25), K('Digit3', '3', 3, 1.25),
@@ -151,13 +155,13 @@ function buildLayout(id, totalUnits, totalRows, specs) {
   return layout;
 }
 buildLayout('65', 15, 5, specsFromRows(ROWS));
-buildLayout('104', 22.7, 6.25, KEYS_104);
+buildLayout('108', 22.7, 6.25, KEYS_104);
 let activeLayout = LAYOUTS['65'];
 let board = activeLayout.group;
 let keys = activeLayout.keys;
 let MOUSE_AT = activeLayout.mouseAt.clone();
 let showKeyboard = true;
-LAYOUTS['104'].group.visible = false;
+LAYOUTS['108'].group.visible = false;
 const mouseGroup = new THREE.Group(); mouseGroup.position.copy(MOUSE_AT); scene.add(mouseGroup);
 // Which paw works the mouse, and which way the desk set is laid out. The picture mirrors its owner: a mouse in the owner's right
 // hand sits on the left of the picture. For a left-handed mouse the keyboard and mouse swap sides, still centred on the cat together.
@@ -172,7 +176,7 @@ function setHanded(leftMouse) {
   MOUSE_AT.copy(activeLayout.mouseAt);
 }
 function applyLayout(id) {
-  const next = id === '104' ? LAYOUTS['104'] : LAYOUTS['65'];
+  const next = (id === '108' || id === '104') ? LAYOUTS['108'] : LAYOUTS['65'];
   if (next === activeLayout) { next.group.visible = showKeyboard; return; }
   [...S.down.keys()].forEach(keyUp);
   shownKeys = new Set(); downAt.clear();
@@ -193,8 +197,10 @@ const LEFT_HAND = new Set(['Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'Backquote', 
 const pawFor = code => LEFT_HAND.has(code) ? 'R' : 'L';
 const mouseBody = new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), flat('#fbfbf3')); mouseBody.scale.set(0.7, 0.42, 1.2); mouseBody.position.y = 0.1; mouseGroup.add(mouseBody);
 const mouseRim = new THREE.Mesh(mouseBody.geometry, back('#1c1d1a')); mouseRim.scale.set(0.77, 0.47, 1.27); mouseRim.position.y = 0.1; mouseGroup.add(mouseRim);
-const mouseBtn = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.16), flat('#1c1d1a')); mouseBtn.position.set(0, 0.215, 0.24); mouseGroup.add(mouseBtn);
-const mouseWheel = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, 0.09), flat('#f2b25c')); mouseWheel.position.set(0, 0.222, 0.16); mouseGroup.add(mouseWheel);
+const mouseLeft = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.14), flat('#e7f2dc')); mouseLeft.position.set(-0.075, 0.22, 0.22); mouseGroup.add(mouseLeft);
+const mouseRight = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.14), flat('#dce8f6')); mouseRight.position.set(0.075, 0.22, 0.22); mouseGroup.add(mouseRight);
+const mouseWheel = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, 0.09), flat('#f2b25c')); mouseWheel.position.set(0, 0.228, 0.16); mouseGroup.add(mouseWheel);
+const BTN = { left: new THREE.Color('#7dbe6a'), leftIdle: new THREE.Color('#e7f2dc'), right: new THREE.Color('#6aa4e0'), rightIdle: new THREE.Color('#dce8f6'), mid: new THREE.Color('#ffd27a'), midIdle: new THREE.Color('#f2b25c') };
 
 /* ---------- the cat: one flowing body, an oval head, oval-ended legs, and a tail that grows out of the hip ---------- */
 const cat = new THREE.Group(); cat.position.set(0, 0, 0.08); scene.add(cat);
@@ -212,9 +218,22 @@ const upper = new THREE.Group(); cat.add(upper);            // chest and head le
 const torso = new THREE.Group(); upper.add(torso);
 let NECK_W = 1, SHOULDER_W = 1, builtNeck = -1;
 const bodyMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0x101010, side: THREE.DoubleSide })); torso.add(bodyMesh); M.body = bodyMesh.material;
+const furShells = [0.016, 0.03, 0.046].map((shell, i) => {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { color: { value: new THREE.Color('#151515') }, shell: { value: shell }, opacity: { value: 0.5 - i * 0.12 } },
+    vertexShader: 'uniform float shell; varying vec2 vUv; void main(){ vUv = uv; vec3 p = position + normalize(normal) * shell; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
+    fragmentShader: 'uniform vec3 color; uniform float opacity; varying vec2 vUv; void main(){ float strand = fract(sin(dot(floor(vUv * vec2(88.0, 130.0)), vec2(127.1, 311.7))) * 43758.5453); if (strand < 0.46) discard; gl_FragColor = vec4(color, opacity); }',
+    transparent: true, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(bodyMesh.geometry, mat);
+  mesh.frustumCulled = false; mesh.renderOrder = 2; torso.add(mesh); return mesh;
+});
+let furOn = true, flatMode = false;
+function showFur() { furShells.forEach(shell => { shell.visible = furOn && !flatMode && cat.visible; }); }
 function buildBody() {
   if (builtNeck === NECK_W + SHOULDER_W * 100) return; builtNeck = NECK_W + SHOULDER_W * 100; bodyMesh.geometry.dispose();
   bodyMesh.geometry = new THREE.ParametricGeometry((u, v, out) => { const y = v * BODY_H, a = u * Math.PI * 2, close = Math.sqrt(1 - (1 - Math.min(1, y / 0.12)) ** 2), f = (1 + (NECK_W - 1) * smooth(1.15, 1.95, y)) * (1 + (SHOULDER_W - 1) * smooth(0.55, 1.4, y) * (1 - smooth(1.6, 2.25, y))) * (1 + 0.34 * smooth(1.72, 2.2, y)), g = 1 + (f / (1 + 0.34 * smooth(1.72, 2.2, y)) - 1) * 0.3; const top = 1 - 0.8 * smooth(2.17, 2.46, y);   /* the hidden top of the neck narrows to a point so it can never poke out of the head */ out.set(Math.cos(a) * halfW(y) * f * close * top, y, midZ(y) + 0.1 * (1 - top) + Math.sin(a) * halfD(y) * g * close * top); }, 56, 44);
+  furShells.forEach(shell => { shell.geometry = bodyMesh.geometry; });
 }
 const chest = add(torso, ball(1, M.patch, 0.3, 0.5, 0.16), 0, 1.22, 0.4);
 const hindFeet = [-1, 1].map(s => { const g = new THREE.Group(); g.position.set(s * 0.6, 0.1, 0.25); cat.add(g); const rim = add(g, ball(1, M.line, 0.216, 0.118, 0.325), 0, -0.012, 0.022); const foot = add(g, ball(1, M.patch, 0.2, 0.11, 0.31), 0, 0, 0); foot.renderOrder = 1; rim.renderOrder = 0; return g; });
@@ -251,6 +270,7 @@ function paintCoat(c) {
     g2.restore();
   }
     bodyTex.t.needsUpdate = headTex.t.needsUpdate = true; M.tail.color.set(c.tail || c.fur);
+  furShells.forEach(shell => shell.material.uniforms.color.value.set(c.fur));
 }
 add(head, ball(1, M.head, HEAD_R[0], HEAD_R[1], HEAD_R[2]), 0, 0, 0);
 const tongue = add(head, ball(1, new THREE.MeshBasicMaterial({ color: '#f08a98' }), 0.06, 0.085, 0.04), 0.02, -0.36, 0.6); tongue.visible = false;
@@ -389,6 +409,17 @@ const SHAPE = [
   ['legThick', '腿的粗细', 0.5, 1.7, 0.97], ['legGap', '两腿间距', 0.5, 1.8, 1], ['footSize', '脚的大小', 0.6, 1.7, 0.89], ['tailThick', '尾巴粗细', 0.4, 1.7, 0.73], ['shoulderW', '脖子下方宽度', 0.8, 1.6, 1.15], ['whiskY', '胡子高低', -0.15, 0.25, 0.08]
 ];
 const P = {}; SHAPE.forEach(([k, , , , d]) => P[k] = d);
+const CHARACTERS = {
+  classic: {},
+  round: { headSize: 1.12, headW: 1.1, headH: 1.08, bodyW: 1.12, bodyH: 0.9, earSize: 0.82, eyeSize: 1.35 },
+  slim: { headSize: 0.8, headW: 0.88, bodyW: 0.74, bodyH: 1.16, legThick: 0.72, earSize: 1.22, tailThick: 0.55 },
+  loaf: { headSize: 1.02, bodyW: 1.22, bodyH: 0.84, legThick: 1.18, footSize: 1.12, tailThick: 1.05, earSize: 0.9 },
+};
+function applyCharacter(id) {
+  SHAPE.forEach(([k, , , , d]) => { P[k] = d; const input = $('sh-' + k); if (input) input.value = d; });
+  Object.assign(P, CHARACTERS[id] || CHARACTERS.classic);
+  applyShape();
+}
 function applyShape() {
   head.scale.set(P.headSize * P.headW, P.headSize * P.headH, P.headSize);
   ears.forEach((g, i) => { const s = i ? 1 : -1; g.position.x = s * 0.46 * P.earSpread; g.scale.setScalar(P.earSize); });
@@ -505,7 +536,10 @@ function frame() {
   if (demo && t < S.demoMouse) { S.lastMouse = t; S.wigX = Math.sin(t / 170) * 0.12; S.wigZ = Math.cos(t / 230) * 0.08; S.mouseDown = S.demoMouse - t < 900 && S.demoMouse - t > 650; }
   const mouseOn = mouseGroup.visible && t - S.lastMouse < 1600 && !asleep, mousing = mouseGroup.visible && t - S.lastMouse < 2200 && S.lastMouse > S.lastKey && !asleep;   // paw on the mouse / whole attention on the mouse
   S.wigX *= Math.exp(-dt * 5); S.wigZ *= Math.exp(-dt * 5); S.mouseLean += ((mousing ? 1 : 0) - S.mouseLean) * ease(6);
-  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), 0, MOUSE_AT.z + S.wigZ); mouseBody.material.color.copy(capColor).lerp(hitColor, S.mouseDown && mouseOn ? 1 : 0);
+  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), 0, MOUSE_AT.z + S.wigZ);
+  mouseLeft.material.color.copy(S.mouseLeft ? BTN.left : BTN.leftIdle);
+  mouseRight.material.color.copy(S.mouseRight ? BTN.right : BTN.rightIdle);
+  mouseWheel.material.color.copy(S.mouseMid ? BTN.mid : BTN.midIdle);
   S.rate *= Math.exp(-dt * 1.2); const fast = 0;   // 0 = unhurried typing, 1 = hammering away
   S.thump *= Math.exp(-dt * 13);
 
@@ -627,7 +661,7 @@ let shownKeys = new Set(), buttonsDown = 0, buttonsAt = 0;
 const HOLD_MAX = 1400, downAt = new Map();
 const letGo = setInterval(() => { const t = performance.now();
   for (const [code, at] of downAt) if (t - at > HOLD_MAX) { keyUp(code); downAt.delete(code); }
-  if (S.mouseDown && buttonsAt && t - buttonsAt > HOLD_MAX) S.mouseDown = false; }, 200);
+  if (S.mouseDown && buttonsAt && t - buttonsAt > HOLD_MAX) { S.mouseDown = S.mouseLeft = S.mouseRight = S.mouseMid = false; } }, 200);
 return {
   coats: COATS.map(c => c.id),
   headSideAt(clientX, clientY) {
@@ -664,6 +698,7 @@ return {
     for (const code of keySet) if (!shownKeys.has(code)) { keyDown(code); downAt.set(code, performance.now()); }
     shownKeys = new Set(keySet);
     const t = performance.now(), n = buttonSet.size;
+    S.mouseLeft = buttonSet.has(0); S.mouseRight = buttonSet.has(2); S.mouseMid = buttonSet.has(1);
     if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
   },
   tap(side) {
@@ -676,6 +711,10 @@ return {
     if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
     if ('leftMouse' in o) setHanded(!!o.leftMouse);
     if ('coat' in o) setCoat(coatIndex(o.coat));
+    if ('character' in o) applyCharacter(o.character);
+    if ('fur' in o) furOn = !!o.fur;
+    if ('flat' in o) { flatMode = !!o.flat; cat.visible = !flatMode; }
+    showFur();
     if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = (+o.sleepMinutes > 0 ? clamp(+o.sleepMinutes, 1, 120) : 1e12) * 60000;
     if ('showKeyLabels' in o) {
       showKeyLabels = !!o.showKeyLabels;
@@ -686,7 +725,11 @@ return {
   setCustomCoat(c) { applyCoat(c); },
   // The mouse is being moved somewhere on the system. No position is involved; the paw goes to the mouse and nudges it.
   mouseMoved() { const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + rnd(-0.07, 0.07), -0.16, 0.16); S.wigZ = clamp(S.wigZ + rnd(-0.06, 0.06), -0.12, 0.12); },
-  clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = false; },
+  clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = S.mouseLeft = S.mouseRight = S.mouseMid = false; },
+  flatPose() {
+    const project = obj => { obj.getWorldPosition(proj); proj.project(camera); return { x: (proj.x + 1) / 2, y: (1 - proj.y) / 2 }; };
+    return { show: flatMode, head: project(head), left: project(paws.L.foot), right: project(paws.R.foot), asleep: sleeping(performance.now()) };
+  },
   state() { const t = performance.now(); return sleeping(t) ? 'sleeping' : S.pet || t < S.happyUntil ? 'petting' : t - S.lastKey < 3000 ? 'typing' : mouseGroup.visible && t - S.lastMouse < 2200 ? 'mouse' : 'idle'; },
   fastForwardToSleep() { S.sleepAt = performance.now(); S.lastKey = S.lastMouse = -1e9; },
   destroy() { dead = true; clearInterval(letGo); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },

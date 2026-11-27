@@ -1371,18 +1371,33 @@ impl App {
         });
         settings_label(ui, "外观");
         settings_card(ui, |ui| {
+            let mut character = crate::desk_pet::character_index(&self.settings.desk_pet.character);
+            let characters = crate::desk_pet::CHARACTERS.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
+            if settings_segmented(ui, &mut character, &characters, 62.0) {
+                self.settings.desk_pet.character = crate::desk_pet::CHARACTERS[character].0.to_string();
+            }
+            settings_hint(ui, "角色只改体型。花色单独换毛。自定义捏脸以后再接到「我的猫」。");
+            ui.separator();
             let mut coat = crate::desk_pet::coat_index(&self.settings.desk_pet.coat);
             let options = crate::desk_pet::COATS.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
             if settings_segmented(ui, &mut coat, &options, 62.0) {
                 self.settings.desk_pet.coat = crate::desk_pet::COATS[coat].0.to_string();
             }
+            ui.separator();
+            let mut flat = self.settings.desk_pet.engine == "2d";
+            if settings_segmented(ui, &mut flat, &[(false, "3D 手办"), (true, "2D 扁平")], 88.0) {
+                self.settings.desk_pet.engine = if flat { "2d".into() } else { "3d".into() };
+            }
+            settings_hint(ui, "3D 是现在这只立体猫。2D 用同一套动作，画成扁的，键盘仍是立体的。");
+            ui.separator();
+            setting_row(ui, "立体毛发", "3D 手办身上多一层短毛。2D 扁平时看不出来。", &mut self.settings.desk_pet.fur);
         });
         settings_label(ui, "互动");
         settings_card(ui, |ui| {
             settings_control_row_right(ui, "键盘", |ui| {
-                settings_segmented(ui, &mut self.settings.desk_pet.layout_104, &[(false, "65%"), (true, "104")], 72.0);
+                settings_segmented(ui, &mut self.settings.desk_pet.layout_104, &[(false, "65%"), (true, "108")], 72.0);
             });
-            settings_hint(ui, "104 键会把窗口加宽、加高。");
+            settings_hint(ui, "108 键是全配列，多了功能键、方向键、小键盘和四颗多媒体键。窗口会加宽、加高。左键绿色，右键蓝色，中键把滚轮点亮。");
             ui.separator();
             setting_row(ui, "显示按键字母", "抬爪时在键上标出字母。隐私模式打开时不显示。", &mut self.settings.desk_pet.labels);
             ui.separator();
@@ -1409,7 +1424,7 @@ impl App {
         });
         settings_label(ui, "我的猫");
         settings_card(ui, |ui| {
-            ui.label("稍后再接：新建、照片取色、色码导入导出和 AI 接入会放在这里。");
+            ui.label("现在先换上面的角色和花色。照片取色、色码和按五官捏脸以后再放这里。");
         });
     }
 

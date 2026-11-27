@@ -3,7 +3,7 @@ const stage = document.getElementById('host');
 const api = window.createCat ? window.createCat(stage, { coat: 'tuxedo', sleepMinutes: 5 }) : null;
 const keys = new Set();
 const buttons = new Set();
-let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1 };
+let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo' };
 let appliedLayout = '65';
 const mood = {
   enabled: true, annoy: 0, cross: false, crossSince: 0, lastPoke: -1e15,
@@ -168,8 +168,11 @@ function apply(message) {
     sleepMinutes: opts.sleep ? opts.sleepMinutes : 0,
     showKeyLabels: !!opts.labels && !opts.privacy,
     coat: opts.coat || 'tuxedo',
+    character: opts.character || 'classic',
+    fur: opts.fur !== false,
+    flat: opts.engine === '2d',
   });
-  const layout = opts.layout === '104' ? '104' : '65';
+  const layout = (opts.layout === '108' || opts.layout === '104') ? '108' : '65';
   if (layout !== appliedLayout) {
     appliedLayout = layout;
     releaseKeys();
@@ -182,7 +185,7 @@ function gaze(nx, ny, dx, dy) {
   const k = 1 - Math.exp(-0.033 * 14);
   smoothX += (nx - smoothX) * k;
   smoothY += (ny - smoothY) * k;
-  const center = opts.layout === '104' ? 0.49 : 0.47;
+  const center = (opts.layout === '108' || opts.layout === '104') ? 0.49 : 0.47;
   api.setPointerNdc(Math.tanh((smoothX - center) * 1.1), Math.tanh((smoothY - 0.33) * 1.1));
   if (dx || dy) {
     api.nudgeMouse(Math.max(-0.16, Math.min(0.16, dx)), Math.max(-0.12, Math.min(0.12, dy)));
@@ -222,6 +225,7 @@ if (window.chrome && chrome.webview) {
       buttons.clear();
       if (message.btn & 1) buttons.add(0);
       if (message.btn & 2) buttons.add(2);
+      if (message.btn & 4) buttons.add(1);
       api.setInput(opts.privacy ? new Set() : keys, buttons);
       if (message.nx != null) gaze(message.nx, message.ny, message.dx || 0, message.dy || 0);
     }
@@ -231,7 +235,7 @@ if (window.chrome && chrome.webview) {
 let framed = '';
 function postFrame() {
   if (!api || !window.chrome || !chrome.webview) return;
-  const sig = `${opts.layout}:${opts.leftMouse ? 1 : 0}`;
+  const sig = `${opts.layout}:${opts.leftMouse ? 1 : 0}:${opts.character || ''}:${opts.engine || ''}`;
   if (framed === sig) return;
   const regions = api.hitRegions();
   if (!regions.length) return;
@@ -249,6 +253,58 @@ function postFrame() {
   chrome.webview.postMessage({ t: 'frame', r: [x0, y0, w, h] });
 }
 
+const flat = document.getElementById('flat');
+const flatCtx = flat.getContext('2d');
+const FLAT_FUR = { tuxedo: '#151515', orange: '#e9973f', tabby: '#a08a6c', calico: '#f4efe4', white: '#f8f6ef', blue: '#8090a0' };
+function drawFlat() {
+  if (!flat || !api || !api.flatPose) return;
+  const pose = api.flatPose();
+  const show = !!(pose && pose.show);
+  flat.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const w = flat.clientWidth, h = flat.clientHeight;
+  if (flat.width !== w || flat.height !== h) { flat.width = w; flat.height = h; }
+  const g = flatCtx;
+  g.clearRect(0, 0, w, h);
+  const px = p => ({ x: p.x * w, y: p.y * h });
+  const head = px(pose.head), left = px(pose.left), right = px(pose.right);
+  const fur = FLAT_FUR[opts.coat] || '#151515';
+  const ink = fur === '#f8f6ef' || fur === '#f4efe4' ? '#8a8676' : '#f4efe4';
+  g.lineJoin = 'round';
+  g.lineWidth = 3;
+  g.strokeStyle = ink;
+  g.fillStyle = fur;
+  const body = { x: (head.x + (left.x + right.x) / 2) / 2, y: (head.y + (left.y + right.y) / 2) / 2 + 8 };
+  g.beginPath();
+  g.ellipse(body.x, body.y, 46, 34, 0, 0, Math.PI * 2);
+  g.fill(); g.stroke();
+  g.beginPath();
+  g.moveTo(body.x - 30, body.y);
+  g.quadraticCurveTo(body.x - 70, body.y - 36, body.x - 54, body.y - 64);
+  g.stroke();
+  [left, right].forEach(paw => {
+    g.beginPath();
+    g.ellipse(paw.x, paw.y, 16, 11, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+  });
+  g.beginPath();
+  g.arc(head.x, head.y, 28, 0, Math.PI * 2);
+  g.fill(); g.stroke();
+  [[-16, -22], [16, -22]].forEach(([dx, dy]) => {
+    g.beginPath();
+    g.moveTo(head.x + dx * 0.4, head.y + dy * 0.2);
+    g.lineTo(head.x + dx, head.y + dy);
+    g.lineTo(head.x + dx * 0.15, head.y + dy * 0.35);
+    g.closePath();
+    g.fill(); g.stroke();
+  });
+  g.fillStyle = pose.asleep ? ink : '#f7f3ea';
+  g.beginPath();
+  g.arc(head.x - 10, head.y - 2, 4, 0, Math.PI * 2);
+  g.arc(head.x + 10, head.y - 2, 4, 0, Math.PI * 2);
+  g.fill();
+}
+
 setInterval(() => {
   if (!api || !window.chrome || !chrome.webview) return;
   postFrame();
@@ -258,3 +314,9 @@ setInterval(() => {
   const level = state === 'petting' && opts.purrPet ? 0.45 : state === 'sleeping' && opts.purrSleep ? 0.18 : 0;
   setPurr(level);
 }, 180);
+
+(function flatFrame() {
+  requestAnimationFrame(flatFrame);
+  if (opts.engine === '2d') drawFlat();
+  else if (flat && flat.style.display !== 'none') flat.style.display = 'none';
+})();

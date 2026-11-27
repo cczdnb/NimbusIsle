@@ -34,7 +34,12 @@ pub struct Prefs {
     pub scale: u32,
     pub opacity: u32,
     pub coat: String,
+    /// 真表示 108 键全配列。旧设置里的 `104` 同样算打开。
     pub layout_104: bool,
+    pub character: String,
+    /// `3d` 手办或 `2d` 扁平。
+    pub engine: String,
+    pub fur: bool,
     pub labels: bool,
     pub privacy: bool,
     pub left_mouse: bool,
@@ -48,6 +53,13 @@ pub struct Prefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
 }
+
+pub const CHARACTERS: [(&str, &str); 4] = [
+    ("classic", "原版"),
+    ("round", "圆脸"),
+    ("slim", "细长"),
+    ("loaf", "矮胖"),
+];
 
 pub const COATS: [(&str, &str); 6] = [
     ("tuxedo", "奶牛"),
@@ -67,6 +79,9 @@ impl Default for Prefs {
             opacity: 100,
             coat: "tuxedo".into(),
             layout_104: false,
+            character: "classic".into(),
+            engine: "3d".into(),
+            fur: true,
             labels: true,
             privacy: false,
             left_mouse: false,
@@ -87,6 +102,8 @@ impl Prefs {
         self.scale = snap_percent(self.scale);
         self.opacity = self.opacity.clamp(10, 100);
         self.coat = normalize_coat(&self.coat).to_string();
+        self.character = normalize_character(&self.character).to_string();
+        self.engine = if self.engine == "2d" { "2d".into() } else { "3d".into() };
         self.sleep_mins = self.sleep_mins.clamp(1, 120);
     }
 
@@ -97,7 +114,10 @@ impl Prefs {
             "desk_pet_scale" => self.scale = value.parse().unwrap_or(40),
             "desk_pet_opacity" => self.opacity = value.parse().unwrap_or(100),
             "desk_pet_coat" => self.coat = value.to_string(),
-            "desk_pet_layout" => self.layout_104 = value == "104",
+            "desk_pet_layout" => self.layout_104 = value == "108" || value == "104",
+            "desk_pet_character" => self.character = value.to_string(),
+            "desk_pet_engine" => self.engine = value.to_string(),
+            "desk_pet_fur" => self.fur = value != "0",
             "desk_pet_labels" => self.labels = value != "0",
             "desk_pet_privacy" => self.privacy = value == "1",
             "desk_pet_left_mouse" => self.left_mouse = value == "1",
@@ -114,7 +134,7 @@ impl Prefs {
         true
     }
 
-    pub fn kv(&self) -> [(&'static str, String); 17] {
+    pub fn kv(&self) -> [(&'static str, String); 20] {
         let on = |value: bool| if value { "1".to_string() } else { "0".to_string() };
         [
             ("desk_pet", on(self.enabled)),
@@ -122,7 +142,10 @@ impl Prefs {
             ("desk_pet_scale", snap_percent(self.scale).to_string()),
             ("desk_pet_opacity", self.opacity.clamp(10, 100).to_string()),
             ("desk_pet_coat", normalize_coat(&self.coat).to_string()),
-            ("desk_pet_layout", if self.layout_104 { "104".into() } else { "65".into() }),
+            ("desk_pet_layout", if self.layout_104 { "108".into() } else { "65".into() }),
+            ("desk_pet_character", normalize_character(&self.character).to_string()),
+            ("desk_pet_engine", if self.engine == "2d" { "2d".into() } else { "3d".into() }),
+            ("desk_pet_fur", on(self.fur)),
             ("desk_pet_labels", on(self.labels)),
             ("desk_pet_privacy", on(self.privacy)),
             ("desk_pet_left_mouse", on(self.left_mouse)),
@@ -149,6 +172,14 @@ pub fn coat_index(id: &str) -> usize {
 
 pub fn normalize_coat(id: &str) -> &'static str {
     COATS[coat_index(id)].0
+}
+
+pub fn character_index(id: &str) -> usize {
+    CHARACTERS.iter().position(|(character, _)| *character == id).unwrap_or(0)
+}
+
+pub fn normalize_character(id: &str) -> &'static str {
+    CHARACTERS[character_index(id)].0
 }
 
 /// 逻辑像素。40% 的 65% 键盘是 264×192，用来贴在 30 像素高的药丸旁边。
@@ -396,6 +427,28 @@ pub fn key_name(scan: u32, extended: bool) -> Option<(&'static str, bool)> {
         (true, 0x52) => ("Insert", false),
         (true, 0x53) => ("Delete", false),
         (false, 0x01) => ("Escape", true),
+        (false, 0x45) => ("NumLock", false),
+        (false, 0x46) => ("ScrollLock", false),
+        (true, 0x37) => ("PrintScreen", false),
+        (false, 0x47) => ("Numpad7", false),
+        (false, 0x48) => ("Numpad8", false),
+        (false, 0x49) => ("Numpad9", false),
+        (false, 0x4B) => ("Numpad4", false),
+        (false, 0x4C) => ("Numpad5", false),
+        (false, 0x4D) => ("Numpad6", false),
+        (false, 0x4F) => ("Numpad1", false),
+        (false, 0x50) => ("Numpad2", false),
+        (false, 0x51) => ("Numpad3", false),
+        (false, 0x52) => ("Numpad0", false),
+        (false, 0x53) => ("NumpadDecimal", false),
+        (false, 0x37) => ("NumpadMultiply", false),
+        (false, 0x4A) => ("NumpadSubtract", false),
+        (false, 0x4E) => ("NumpadAdd", false),
+        (true, 0x5D) => ("ContextMenu", false),
+        (true, 0x20) => ("AudioVolumeMute", false),
+        (true, 0x2E) => ("AudioVolumeDown", false),
+        (true, 0x30) => ("AudioVolumeUp", false),
+        (true, 0x21) => ("LaunchApp2", false),
         _ => ("", false),
     };
     Some((code, left))
@@ -474,6 +527,9 @@ mod tests {
         assert!(!prefs.apply_kv("pet", "1"));
         assert!(prefs.apply_kv("desk_pet", "1") && prefs.enabled);
         assert!(prefs.apply_kv("desk_pet_layout", "104") && prefs.layout_104);
+        assert!(prefs.apply_kv("desk_pet_layout", "108") && prefs.layout_104);
+        assert!(prefs.apply_kv("desk_pet_character", "round"));
+        assert!(prefs.apply_kv("desk_pet_engine", "2d"));
         assert!(prefs.apply_kv("desk_pet_x", "") && prefs.x.is_none());
         prefs.scale = 43;
         prefs.coat = "nope".into();
@@ -482,6 +538,7 @@ mod tests {
         for (key, value) in saved { assert!(loaded.apply_kv(key, &value)); }
         loaded.normalize();
         assert!(loaded.enabled && loaded.layout_104);
+        assert_eq!((loaded.character.as_str(), loaded.engine.as_str(), loaded.fur), ("round", "2d", true));
         assert_eq!(loaded.scale, 45);
         assert_eq!(loaded.coat, "tuxedo");
     }

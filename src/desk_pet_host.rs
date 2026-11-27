@@ -14,7 +14,7 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, VK_LBUTTON, VK_MENU, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{clamp_window, place, Anchor, Content, Prefs, Px};
@@ -120,7 +120,10 @@ fn options_json(prefs: &Prefs) -> String {
         "t": "opt",
         "coat": super::normalize_coat(&prefs.coat),
         "opacity": prefs.opacity.clamp(10, 100) as f32 / 100.0,
-        "layout": if prefs.layout_104 { "104" } else { "65" },
+        "layout": if prefs.layout_104 { "108" } else { "65" },
+        "character": super::normalize_character(&prefs.character),
+        "engine": if prefs.engine == "2d" { "2d" } else { "3d" },
+        "fur": prefs.fur,
         "sleep": prefs.sleep,
         "sleepMinutes": prefs.sleep_mins.clamp(1, 120),
         "labels": prefs.labels,
@@ -364,6 +367,7 @@ impl Host {
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
         let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
         let right = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
+        let middle = unsafe { GetAsyncKeyState(VK_MBUTTON.0 as i32) < 0 };
         let over = hit(cursor, self.hwnd, None);
         let body = body_hit(cursor, self.hwnd);
         let locked = self.click_through && !alt;
@@ -399,7 +403,7 @@ impl Host {
             }
             self.ignore = ignore;
         }
-        let buttons = u8::from(down) | (u8::from(right) << 1);
+        let buttons = u8::from(down) | (u8::from(right) << 1) | (u8::from(middle) << 2);
         let moved = cursor != self.cursor;
         if (moved || buttons != self.buttons) && self.ready {
             if let Some(webview) = &self.webview {
@@ -547,6 +551,7 @@ fn poll_keys() {
     for vk in 0x70..=0x7B { consider(vk); }
     for vk in 0xA0..=0xA5 { consider(vk); }
     for vk in [0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE] { consider(vk); }
+    for vk in [0x13, 0x2C, 0x5D, 0x90, 0x91, 0xAD, 0xAE, 0xAF, 0xB7] { consider(vk); }
     let Ok(mut keys) = KEYS.lock() else { return };
     if !keys.seeded {
         keys.held = now;

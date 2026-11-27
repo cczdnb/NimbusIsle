@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>桌宠狗预览</title>
+<style>
+html, body, #host { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1c1e22; }
+#host canvas { display: block; width: 100%; height: 100%; }
+#status {
+  position: absolute; left: 12px; bottom: 10px; color: #9aa0a8; font: 12px/1.4 system-ui, sans-serif;
+  pointer-events: none; opacity: 0.85;
+}
+</style>
+</head>
+<body>
+<div id="host"></div>
+<div id="status">加载柴犬模型…</div>
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script src="dog.js"></script>
+<script>
+window.__dog = createDog(document.getElementById('host'), {
+  onStatus(msg) { document.getElementById('status').textContent = msg; },
+});
+</script>
+</body>
+</html>

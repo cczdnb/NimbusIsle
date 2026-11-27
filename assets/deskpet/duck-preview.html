@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>桌宠鸭预览</title>
+<style>
+html, body, #host { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+#host { background: linear-gradient(160deg, #fff8e6, #ffe6b0); }
+#host canvas { display: block; width: 100%; height: 100%; }
+.zzz { position: fixed; z-index: 12; display: none; pointer-events: none; transform: translate(-50%, -50%); color: #c98a1e; font-weight: 800; letter-spacing: 1px; text-shadow: 0 2px 0 rgba(255,255,255,0.5); }
+.chip { position: fixed; z-index: 14; pointer-events: none; transform: translate(-50%, -50%); padding: 2px 7px; border: 1px solid rgba(90,58,26,0.2); border-radius: 7px; background: #fffdf6; color: #5a3a1a; font: 700 12px "Segoe UI", "Microsoft YaHei UI", sans-serif; box-shadow: 0 3px 8px rgba(90,58,26,0.15); }
+#bar { position: fixed; left: 12px; bottom: 10px; z-index: 20; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font: 12px/1.4 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #7a5a2a; }
+#bar button { font: inherit; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(90,58,26,0.3); background: #fff8e6; color: #5a3a1a; cursor: pointer; }
+#bar button:hover { background: #ffe9b8; }
+#tip { position: fixed; right: 12px; bottom: 10px; z-index: 20; font: 12px/1.4 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #a07a40; text-align: right; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<div id="bar">
+  <button id="coat">换颜色</button>
+  <button id="bag">摘/背包包</button>
+  <button id="sleep">睡觉</button>
+  <button id="demo">暂停/继续打字</button>
+</div>
+<div id="tip">自动演示打字与鼠标移动；按住鸭头可以摸头。<br>接入宿主时用 index-duck.html，消息协议与猫版完全一致。</div>
+<script src="three.min.js"></script>
+<script src="7paws-duck.js"></script>
+<script>
+const api = window.createCat(document.getElementById('host'), { coat: 'yellow', sleepMinutes: 5 });
+const DEMO = 'quack quack ';
+let i = 0, hold = null, next = performance.now() + 900, paused = /[?&]nodemo/.test(location.search), bagOn = true, coatI = 0;
+const codeFor = ch => ch === ' ' ? 'Space' : 'Key' + ch.toUpperCase();
+function tick() {
+  const t = performance.now();
+  if (!paused && t > next) {
+    if (hold) { api.setInput(new Set(), new Set()); hold = null; next = t + 60 + Math.random() * 90; }
+    else {
+      const ch = DEMO[i++ % DEMO.length], code = codeFor(ch);
+      api.setInput(new Set([code]), new Set()); hold = code; next = t + 70 + Math.random() * 70;
+      if (i % DEMO.length === 0) next = t + 3800;            // a pause between lines, then a wiggle of the mouse
+    }
+  }
+  requestAnimationFrame(tick);
+}
+tick();
+// debug: ?hold=KeyF keeps one key down so a strike pose can be inspected
+const holdKey = (/[?&]hold=([\w]+)/.exec(location.search) || [])[1]; if (holdKey) setTimeout(() => api.setInput(new Set([holdKey]), new Set()), 700);
+// now and then the mouse gets a nudge, so the wing goes over to it
+setInterval(() => { if (paused) return; api.mouseMoved(); api.nudgeMouse((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.08); }, 5200);
+document.getElementById('coat').onclick = () => { coatI = (coatI + 1) % api.coats.length; api.setOptions({ coat: api.coats[coatI] }); };
+document.getElementById('bag').onclick = () => { bagOn = !bagOn; api.setOptions({ showBag: bagOn }); };
+document.getElementById('sleep').onclick = () => api.fastForwardToSleep();
+document.getElementById('demo').onclick = () => { paused = !paused; if (paused && hold) { api.setInput(new Set(), new Set()); hold = null; } };
+</script>
+</body>
+</html>
