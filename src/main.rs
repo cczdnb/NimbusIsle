@@ -93,6 +93,8 @@ struct Shell {
     quota: yunyu::quota::Service,
     quota_sig: Option<(bool,Vec<yunyu::quota::Account>)>,
     quota_at: PollClock,
+    /// 本机 127.0.0.1:17321，给其它程序推岛上通知。
+    webhook: yunyu::webhook::Service,
 }
 
 const MODULE_OFF:&str="该功能已在「页面管理」中关闭";
@@ -155,6 +157,9 @@ impl Shell {
         if std::env::var("YUNYU_CAL_DEMO").is_ok(){app.calendar_demo();}
         #[cfg(feature="record")]
         if let Ok(mode)=std::env::var("YUNYU_QUOTA_DEMO"){app.quota_demo(&mode);}
+        diagnostics::startup("打开本机通知接口");
+        let webhook=yunyu::webhook::Service::start({let ctx=cc.egui_ctx.clone();move||ctx.request_repaint()});
+        if let Some(error)=webhook.error(){app.say(error);}
         diagnostics::startup("初始化媒体和托盘");
         let media = smtc::shared();
         let media_enabled=smtc::spawn_poller(media.clone(),cc.egui_ctx.clone());
@@ -233,6 +238,7 @@ impl Shell {
             cal_sig: None,
             clipboard_watch: None,
             quota: yunyu::quota::Service::start(), quota_sig: None, quota_at: PollClock::default(),
+            webhook,
         }
     }
 
@@ -376,6 +382,7 @@ impl eframe::App for Shell {
             self.guard_notified=true;self.app.opts.fetch_lyrics=false;
             self.app.alert("云屿已暂停音乐功能","检测到资源占用异常，已暂停读取音乐信息和歌词。重启云屿即可恢复；诊断记录在数据目录的 diagnostics 文件夹。",0,false);
         }
+        while let Some(notice)=self.webhook.try_recv(){self.app.webhook_notice(notice);}
         self.media_enabled.store(!guarded,std::sync::atomic::Ordering::Relaxed);
         if self.media_fast_until.is_some_and(|until|Instant::now()>=until){self.media_fast_until=None;}
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});

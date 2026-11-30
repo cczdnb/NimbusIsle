@@ -6,7 +6,7 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Rect};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AlertSource { Internal, Messenger(crate::app::Messenger), External(String) }
+pub(crate) enum AlertSource { Internal, Messenger(crate::app::Messenger), External(String), Webhook }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum HealthReminder {Water,Sit}
@@ -259,6 +259,20 @@ impl App {
         };
         self.enqueue_alert(a, system);
     }
+    /// 本机其它程序经 127.0.0.1 推上来的通知。不走系统通知回传，正文按调用方原文显示。
+    pub fn webhook_notice(&mut self, notice: crate::webhook::Notice) {
+        self.enqueue_alert(Alert {
+            source: AlertSource::Webhook,
+            title: notice.title,
+            body: notice.body,
+            page: usize::MAX,
+            at: self.t,
+            duration: notice.duration,
+            bluetooth: None,
+            meeting: None,
+            unread: None,
+        }, false);
+    }
     pub(crate) fn meeting_alert(&mut self, meeting: crate::mail::Meeting, source: String, page: usize) {
         self.enqueue_alert(Alert {
             source: AlertSource::Internal,
@@ -288,7 +302,8 @@ impl App {
         if a.source==AlertSource::Internal {self.history.push_front(a.clone());}
         self.history.truncate(50);
         if self.fullscreen_hidden && a.health().is_some(){return;}
-        if self.settings.notifications {
+        // 本机程序是主动调用，不跟着「系统通知」总开关一起关掉。
+        if self.settings.notifications || matches!(a.source, AlertSource::Webhook) {
             if system && a.source==AlertSource::Internal {
                 let sound = if !self.settings.sound { NotificationSound::Silent }
                     else if a.health().is_some() { NotificationSound::Health }
@@ -428,6 +443,7 @@ impl App {
             AlertSource::Internal=>!self.fullscreen_hidden || a.health().is_none(),
             AlertSource::Messenger(client)=>client.enabled(&self.settings),
             AlertSource::External(id)=>self.settings.read_notifications && crate::messenger::NotificationFilter::for_settings(&self.settings).allows(id) && self.settings.notifications && !crate::messenger::suppresses_toast(&a.title,id,crate::messenger::toast_suppression(&self.settings)) && self.notification_apps.items.iter().any(|(key,_,on)|key==id && *on),
+            AlertSource::Webhook=>true,
         };
         self.alerts.retain(&allowed);
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}

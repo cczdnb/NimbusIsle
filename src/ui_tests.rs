@@ -9979,3 +9979,20 @@ fn desk_pet_page_keeps_its_switch_separate_from_the_island_mascot(){
     assert!(loaded.desk_pet.enabled && loaded.pet,"桌宠开关不应关掉岛上吉祥物");
     assert_eq!((loaded.desk_pet.scale, loaded.desk_pet.opacity, loaded.desk_pet.coat.as_str()), (40, 100, "tuxedo"));
 }
+
+#[test]
+fn webhook_notice_shows_the_callers_text_without_notification_preview() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.notifications=false;
+    h.app.settings.read_notifications=false;
+    h.app.settings.notification_preview=false;
+    h.app.webhook_notice(crate::webhook::Notice{title:"构建完成".into(),body:"yunyu 已编译".into(),duration:8.0});
+    h.app.tick_alerts();
+    let notice=h.app.notice.as_ref().expect("本机调用应出现在岛上");
+    assert_eq!(notice.title,"构建完成");
+    assert_eq!(notice.body,"yunyu 已编译");
+    assert!(matches!(notice.source,crate::extras::AlertSource::Webhook));
+    h.app.tick_alerts();
+    assert_eq!(h.app.notice.as_ref().map(|notice|notice.body.as_str()),Some("yunyu 已编译"));
+}
