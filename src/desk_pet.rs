@@ -2,6 +2,8 @@
 //!
 //! 开关关闭时不创建窗口。打开后是一扇独立的透明置顶窗：贴在岛的内侧，或自由放在桌面上。
 
+use std::sync::Mutex;
+
 use crate::model::Dock;
 
 /// 屏幕上的物理像素矩形，右下角不包含在内。
@@ -50,9 +52,21 @@ pub struct Prefs {
     /// 打得太快、乱按、摸太久或被吵醒时生气，并用尾巴捶桌。
     pub annoy: bool,
     pub click_through: bool,
+    pub edge_peek: bool,
+    pub viewer: bool,
+    pub key_sound: bool,
+    pub mouse_sound: bool,
+    /// `cat`、`duck` 或 `dog`。
+    pub species: String,
     pub x: Option<i32>,
     pub y: Option<i32>,
 }
+
+pub const SPECIES: [(&str, &str); 3] = [
+    ("cat", "猫"),
+    ("duck", "鸭"),
+    ("dog", "狗"),
+];
 
 pub const CHARACTERS: [(&str, &str); 4] = [
     ("classic", "原版"),
@@ -91,6 +105,11 @@ impl Default for Prefs {
             purr_sleep: false,
             annoy: true,
             click_through: false,
+            edge_peek: true,
+            viewer: false,
+            key_sound: true,
+            mouse_sound: true,
+            species: "cat".into(),
             x: None,
             y: None,
         }
@@ -100,7 +119,8 @@ impl Default for Prefs {
 impl Prefs {
     pub fn normalize(&mut self) {
         self.scale = snap_percent(self.scale);
-        self.opacity = self.opacity.clamp(10, 100);
+        self.opacity = snap_opacity(self.opacity);
+        self.species = "cat".into();
         self.coat = normalize_coat(&self.coat).to_string();
         self.character = normalize_character(&self.character).to_string();
         self.engine = if self.engine == "2d" { "2d".into() } else { "3d".into() };
@@ -113,6 +133,11 @@ impl Prefs {
             "desk_pet_free" => self.free = value == "1",
             "desk_pet_scale" => self.scale = value.parse().unwrap_or(40),
             "desk_pet_opacity" => self.opacity = value.parse().unwrap_or(100),
+            "desk_pet_edge_peek" => self.edge_peek = value != "0",
+            "desk_pet_viewer" => self.viewer = value == "1",
+            "desk_pet_key_sound" => self.key_sound = value != "0",
+            "desk_pet_mouse_sound" => self.mouse_sound = value != "0",
+            "desk_pet_species" => self.species = value.to_string(),
             "desk_pet_coat" => self.coat = value.to_string(),
             "desk_pet_layout" => self.layout_104 = value == "108" || value == "104",
             "desk_pet_character" => self.character = value.to_string(),
@@ -134,13 +159,13 @@ impl Prefs {
         true
     }
 
-    pub fn kv(&self) -> [(&'static str, String); 20] {
+    pub fn kv(&self) -> [(&'static str, String); 25] {
         let on = |value: bool| if value { "1".to_string() } else { "0".to_string() };
         [
             ("desk_pet", on(self.enabled)),
             ("desk_pet_free", on(self.free)),
             ("desk_pet_scale", snap_percent(self.scale).to_string()),
-            ("desk_pet_opacity", self.opacity.clamp(10, 100).to_string()),
+            ("desk_pet_opacity", snap_opacity(self.opacity).to_string()),
             ("desk_pet_coat", normalize_coat(&self.coat).to_string()),
             ("desk_pet_layout", if self.layout_104 { "108".into() } else { "65".into() }),
             ("desk_pet_character", normalize_character(&self.character).to_string()),
@@ -155,6 +180,11 @@ impl Prefs {
             ("desk_pet_purr_sleep", on(self.purr_sleep)),
             ("desk_pet_annoy", on(self.annoy)),
             ("desk_pet_click_through", on(self.click_through)),
+            ("desk_pet_edge_peek", on(self.edge_peek)),
+            ("desk_pet_viewer", on(self.viewer)),
+            ("desk_pet_key_sound", on(self.key_sound)),
+            ("desk_pet_mouse_sound", on(self.mouse_sound)),
+            ("desk_pet_species", normalize_species(&self.species).to_string()),
             ("desk_pet_x", self.x.map(|v| v.to_string()).unwrap_or_default()),
             ("desk_pet_y", self.y.map(|v| v.to_string()).unwrap_or_default()),
         ]
@@ -180,6 +210,50 @@ pub fn character_index(id: &str) -> usize {
 
 pub fn normalize_character(id: &str) -> &'static str {
     CHARACTERS[character_index(id)].0
+}
+
+pub fn species_index(id: &str) -> usize {
+    SPECIES.iter().position(|(species, _)| *species == id).unwrap_or(0)
+}
+
+pub fn normalize_species(id: &str) -> &'static str {
+    SPECIES[species_index(id)].0
+}
+
+pub fn snap_opacity(value: u32) -> u32 {
+    (((value.clamp(20, 100) + 2) / 5) * 5).clamp(20, 100)
+}
+
+/// 自由放置可以再探出一截，屏幕里至少留 `sliver` 像素的内容。
+pub fn peek_window(x: i32, y: i32, size: (i32, i32), content: Content, monitor: Px, sliver: i32) -> (i32, i32) {
+    let content = content.normalized().unwrap_or(Content::full());
+    let sliver = sliver.max(1);
+    let (left, right) = content_span(size.0, content.x, content.w);
+    let (top, bottom) = content_span(size.1, content.y, content.h);
+    let limits = (
+        monitor.left + sliver - right,
+        monitor.right - sliver - left,
+        monitor.top + sliver - bottom,
+        monitor.bottom - sliver - top,
+    );
+    clamp_limits(x, y, limits)
+}
+
+/// 密码框打开时只告诉桌宠左右手，不带具体按键。
+pub fn veiled_key<'a>(code: &'a str, veil: bool) -> &'a str {
+    if veil { "" } else { code }
+}
+
+static MOOD: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_mood(mood: &str) {
+    if let Ok(mut slot) = MOOD.lock() {
+        if slot.as_str() != mood { *slot = mood.to_string(); }
+    }
+}
+
+pub fn mood_now() -> String {
+    MOOD.lock().map(|slot| slot.clone()).unwrap_or_default()
 }
 
 /// 逻辑像素。40% 的 65% 键盘是 264×192，用来贴在 30 像素高的药丸旁边。
@@ -294,7 +368,12 @@ pub fn place(prefs: &mut Prefs, anchor: &Anchor, content: Content) -> (i32, i32,
             prefs.y = Some(docked.1);
             changed = true;
         }
-        let clamped = settle_window(prefs.x.unwrap_or(docked.0), prefs.y.unwrap_or(docked.1), size, content, anchor.monitor);
+        let stored = (prefs.x.unwrap_or(docked.0), prefs.y.unwrap_or(docked.1));
+        let clamped = if prefs.edge_peek {
+            peek_window(stored.0, stored.1, size, content, anchor.monitor, 36)
+        } else {
+            settle_window(stored.0, stored.1, size, content, anchor.monitor)
+        };
         if prefs.x != Some(clamped.0) || prefs.y != Some(clamped.1) {
             prefs.x = Some(clamped.0);
             prefs.y = Some(clamped.1);
@@ -566,7 +645,7 @@ mod tests {
     #[test]
     fn content_can_sit_on_the_screen_edge_while_the_margin_hangs_off() {
         let content = Content { x: 0.25, y: 0.2, w: 0.5, h: 0.6 };
-        let mut prefs = Prefs { free: true, x: Some(1920 - 264), y: Some(0), ..Prefs::default() };
+        let mut prefs = Prefs { free: true, edge_peek: false, x: Some(1920 - 264), y: Some(0), ..Prefs::default() };
         let (x, y, w, h, changed) = place(&mut prefs, &anchor(Dock::Top), content);
         let right = x + ((content.x + content.w) * w as f64).round() as i32;
         let top = y + (content.y * h as f64).round() as i32;
@@ -578,6 +657,16 @@ mod tests {
         let (docked, _, width, _, _) = place(&mut Prefs::default(), &anchor(Dock::Top), content);
         let edge = docked + ((content.x + content.w) * width as f64).round() as i32;
         assert_eq!(edge + 8, island.left, "贴岛的缝算到内容边缘");
+    }
+
+    #[test]
+    fn peek_keeps_a_sliver_and_a_password_hides_the_key_name() {
+        assert_eq!(snap_opacity(10), 20);
+        assert_eq!(snap_opacity(23), 25);
+        let tucked = peek_window(-400, 0, (264, 192), Content::full(), monitor(), 36);
+        assert_eq!(tucked.0 + 264, 36, "探出后屏幕里应只留 36 像素");
+        assert_eq!(veiled_key("KeyA", true), "");
+        assert_eq!(veiled_key("KeyA", false), "KeyA");
     }
 
     #[test]

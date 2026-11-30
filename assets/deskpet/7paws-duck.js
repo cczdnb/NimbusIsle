@@ -199,10 +199,28 @@ function applyLayout(id) {
 // owner's left hand is the paw on the right of the picture.
 const LEFT_HAND = new Set(['Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'Backquote', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'CapsLock', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'ShiftLeft', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'ControlLeft', 'AltLeft', 'MetaLeft']);
 const pawFor = code => LEFT_HAND.has(code) ? 'R' : 'L';
-const mouseBody = new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), flat('#fbfbf3')); mouseBody.scale.set(0.7, 0.42, 1.2); mouseBody.position.y = 0.1; mouseGroup.add(mouseBody);
-const mouseRim = new THREE.Mesh(mouseBody.geometry, back('#1c1d1a')); mouseRim.scale.set(0.77, 0.47, 1.27); mouseRim.position.y = 0.1; mouseGroup.add(mouseRim);
-const mouseBtn = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.16), flat('#1c1d1a')); mouseBtn.position.set(0, 0.215, 0.24); mouseGroup.add(mouseBtn);
-const mouseWheel = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, 0.09), flat('#f2b25c')); mouseWheel.position.set(0, 0.222, 0.16); mouseGroup.add(mouseWheel);
+function halfDisc(color) {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.absarc(0, 0, 0.26, 0, Math.PI, false);
+  const geo = new THREE.ShapeGeometry(shape, 20);
+  geo.rotateX(-Math.PI / 2);
+  return new THREE.Mesh(geo, flat(color));
+}
+const mouseLeft = halfDisc('#f4f7f1'); mouseLeft.position.y = 0.08; mouseGroup.add(mouseLeft);
+const mouseRight = halfDisc('#f7f4f1'); mouseRight.rotation.y = Math.PI; mouseRight.position.y = 0.08; mouseGroup.add(mouseRight);
+const mouseRim = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.29, 28), flat('#1c1d1a')); mouseRim.rotation.x = -Math.PI / 2; mouseRim.position.y = 0.07; mouseGroup.add(mouseRim);
+const mouseWheel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.02, 0.1), flat('#f2b25c')); mouseWheel.position.set(0, 0.1, 0.02); mouseGroup.add(mouseWheel);
+function letterSprite(text) {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+  const g = canvas.getContext('2d'); g.fillStyle = '#1c1d1a'; g.font = '700 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 32, 34);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthTest: false }));
+  sprite.scale.set(0.12, 0.12, 0.12); sprite.position.y = 0.12; return sprite;
+}
+const markL = letterSprite('L'); markL.position.x = -0.1; mouseGroup.add(markL);
+const markR = letterSprite('R'); markR.position.x = 0.1; mouseGroup.add(markR);
+const BTN = { left: new THREE.Color('#7dbe6a'), leftIdle: new THREE.Color('#f4f7f1'), right: new THREE.Color('#e07a62'), rightIdle: new THREE.Color('#f7f4f1'), mid: new THREE.Color('#ffd27a'), midIdle: new THREE.Color('#f2b25c') };
+let viewer = false, viewerSpin = 0, veil = false, agentMood = '';
 /* ---------- the duck: a round belly under one big head, small features gathered in the middle of the face,
    a little bill, a soft three-feather tuft, stubby wings, big webbed feet, and a satchel slung across the chest.
    Flat colour everywhere, with a thin dark rim. ---------- */
@@ -496,7 +514,10 @@ function frame() {
   if (demo && t < S.demoMouse) { S.lastMouse = t; S.wigX = Math.sin(t / 170) * 0.12; S.wigZ = Math.cos(t / 230) * 0.08; S.mouseDown = S.demoMouse - t < 900 && S.demoMouse - t > 650; }
   const mouseOn = mouseGroup.visible && t - S.lastMouse < 1600 && !asleep, mousing = mouseGroup.visible && t - S.lastMouse < 2200 && S.lastMouse > S.lastKey && !asleep;   // wing on the mouse / whole attention on the mouse
   S.wigX *= Math.exp(-dt * 5); S.wigZ *= Math.exp(-dt * 5); S.mouseLean += ((mousing ? 1 : 0) - S.mouseLean) * ease(6);
-  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), 0, MOUSE_AT.z + S.wigZ); mouseBody.material.color.copy(capColor).lerp(hitColor, S.mouseDown && mouseOn ? 1 : 0);
+  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), 0, MOUSE_AT.z + S.wigZ);
+  mouseLeft.material.color.copy(S.mouseLeft ? BTN.left : BTN.leftIdle);
+  mouseRight.material.color.copy(S.mouseRight ? BTN.right : BTN.rightIdle);
+  mouseWheel.material.color.copy(S.mouseMid ? BTN.mid : BTN.midIdle);
   S.rate *= Math.exp(-dt * 1.2); const fast = 0;   // 0 = unhurried typing, 1 = hammering away
   S.thump *= Math.exp(-dt * 13);
 
@@ -507,7 +528,9 @@ function frame() {
   if (renderer.domElement.width !== Math.round(w * renderer.getPixelRatio()) || renderer.domElement.height !== Math.round(h * renderer.getPixelRatio())) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.fov = w / h < 1 ? 38 : 31; camera.updateProjectionMatrix(); }
   if (VIEW.has('a')) S.spin = +VIEW.get('a');
   if (S.spinning) { S.spin += dt * 2.4; if (S.spin >= Math.PI * 2) { S.spin = 0; S.spinning = false; } }
-  camera.position.set(Math.sin(S.spin) * CAM.z, CAM.y, Math.cos(S.spin) * CAM.z + (1 - Math.cos(S.spin)) * LOOK.z); camera.lookAt(LOOK);
+  viewerSpin += ((viewer ? Math.PI : 0) - viewerSpin) * ease(4);
+  const spin = S.spin + viewerSpin;
+  camera.position.set(Math.sin(spin) * CAM.z, CAM.y, Math.cos(spin) * CAM.z + (1 - Math.cos(spin)) * LOOK.z); camera.lookAt(LOOK);
 
   // keys
   const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = -jolt;
@@ -536,14 +559,14 @@ function frame() {
   // head
   const happy = t < S.happyUntil, calm = !typing && !asleep && !happy && !mousing;
   if (S.wantStretch) { S.wantStretch = false; if (calm && !reduceMotion) { S.act = 'stretch'; S.actUntil = t + 1700; S.nextAct = t + rnd(6000, 12000); } }
-  if (calm && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'tilt', 'ear', 'ear', 'lick', 'lick']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + ({ ear: 420, lick: 3200 }[S.act] || 1700); S.nextAct = t + rnd(6000, 14000); }   // ear = a flick of the crown feathers, lick = preening the bill
+  if (calm && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'stretch', 'doze', 'doze']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + (S.act === 'stretch' ? 1700 : S.act === 'doze' ? 2200 : 1400); S.nextAct = t + rnd(5000, 11000); }
   if (S.act && (t > S.actUntil || !calm)) S.act = null;
   const looking = typing && t - S.lastKey < 1000;
   // While the real cursor is moving, the duck watches the cursor itself: direction is measured from the head's place on screen.
   const follow = mousing && S.pointer && !(demo && t < S.demoMouse); let pdx = 0, pdy = 0;
   if (follow) { proj.setFromMatrixPosition(head.matrixWorld).project(camera); pdx = S.pointer.x - proj.x; pdy = S.pointer.y + proj.y; }
   const turnT = asleep ? 0 : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : S.pointer && !typing ? clamp(S.pointer.x, -1, 1) * 0.22 : 0;
-  const nodT = asleep ? 0.5 : yawning ? -0.3 * yawn : crouch ? 0.16 : happy ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : 0;
+  const nodT = veil || agentMood === 'error' ? 0.42 : agentMood === 'ask' ? -0.28 : asleep ? 0.5 : S.act === 'doze' ? 0.34 + Math.sin(t / 280) * 0.14 : yawning ? -0.3 * yawn : crouch ? 0.16 : happy || agentMood === 'done' ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking || agentMood === 'run' ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : agentMood === 'error' ? 0.18 : 0;
   S.turn += (turnT - S.turn) * ease(7); S.nod += (nodT - S.nod) * ease(6); S.tilt += (tiltT - S.tilt) * ease(5);
   { const w = (t - (S.wokeAt || -1e9)) / 750; S.shake = w > 0.15 && w < 1 ? Math.sin(w * 26) * 0.16 * (1 - w) : 0; }
   head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast), S.turn + S.shake, S.tilt); head.position.z = 0.05 - fwd * 0.5 + 0.3 * loaf; head.position.y = (HEAD_Y * P.bodyH + P.neck) * (1 - 0.43 * loaf - 0.16 * S.low) + breath * 0.018 + bounce * 0.09 - (asleep ? 0.14 : 0) - S.thump * 0.02;
@@ -555,7 +578,7 @@ function frame() {
   // eyes
   if (t > S.blinkAt) { S.blinkUntil = t + 130; S.blinkAt = t + rnd(2600, 5600); }
   S.lidDir = 1;                      // happy: lower lid rises into an arch; blink and sleep: upper lid comes down
-  const lidT = asleep || t < S.blinkUntil || happy || licking || stretching || yawn > 0.25 ? 1 : 0; S.lid += (lidT - S.lid) * (1 - Math.exp(-realDt * (lidT > S.lid ? 34 : 16)));   // eyelids keep real time even if frames are dropped
+  const lidT = veil || agentMood === 'error' || asleep || t < S.blinkUntil || happy || licking || stretching || yawn > 0.25 || S.act === 'doze' ? 1 : 0; S.lid += (lidT - S.lid) * (1 - Math.exp(-realDt * (lidT > S.lid ? 34 : 16)));   // eyelids keep real time even if frames are dropped
   const gx = follow ? clamp(pdx * 2.2, -1, 1) : mousing ? -0.8 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.5 : 0.5) : S.pointer ? clamp(S.pointer.x * 1.2, -1, 1) : 0, gy = follow ? clamp(pdy * 2.2, -1, 1) : looking || mousing ? 1 : S.pointer ? clamp(S.pointer.y * 1.3, -1, 1) : 0;
   S.gazeX += (gx - S.gazeX) * ease(9); S.gazeY += (gy - S.gazeY) * ease(9);
   const widen = (looking ? 1.25 : pouncing ? 1.9 : 1) * (1 - 0.3 * fast);
@@ -583,7 +606,14 @@ function frame() {
     } else {
       if (!p.landed) land(p, t);
       if (p.held) { p.pos.x += (p.to.x - p.pos.x) * ease(30); p.pos.z += (p.to.z - p.pos.z) * ease(30); p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30); }
-      else if (side === MOUSE_PAW && mouseOn && since > STRIKE + 110) { p.mode = 'mouse'; tmpGoal.copy(mouseGroup.position); tmpGoal.y = 0.3 - (S.mouseDown ? 0.05 : 0); tmpGoal.z += 0.02; p.pos.lerp(tmpGoal, ease(16)); }
+      else if (side === MOUSE_PAW && mouseOn && since > STRIKE + 110) {
+        p.mode = 'mouse'; tmpGoal.copy(mouseGroup.position);
+        const half = S.mouseLeft && !S.mouseRight ? -0.1 : S.mouseRight && !S.mouseLeft ? 0.1 : 0;
+        tmpGoal.x += half; tmpGoal.y = 0.3 - (S.mouseDown ? 0.05 : 0); tmpGoal.z += 0.02;
+        const shoulder = SHOULDER[side]; const reach = tmpGoal.clone().sub(shoulder);
+        if (reach.length() > 1.15) tmpGoal.copy(shoulder).add(reach.normalize().multiplyScalar(1.15));
+        p.pos.lerp(tmpGoal, ease(16));
+      }
       else if (licking && side === 'R' && since > STRIKE + 110) { p.mode = 'lick'; head.getWorldPosition(tmpGoal); tmpGoal.x += 0.1; tmpGoal.y += -0.22 * P.headSize; tmpGoal.z += 0.78 * P.headSize; p.pos.lerp(tmpGoal, ease(12)); }   // preening: the wing tip comes up to the bill
       else if (swat && side === (S.pointer && S.pointer.x > 0 ? 'R' : 'L') && since > STRIKE + 110) { p.mode = 'swat'; tmpGoal.set((side === 'L' ? -1 : 1) * 0.62, 1.25, 1.05); p.pos.lerp(tmpGoal, ease(26)); }
       else if ((stretching || loaf > 0.05) && since > STRIKE + 110) { p.mode = 'rest'; tmpGoal.copy(REST[side]); tmpGoal.z += stretching ? 0.85 : 0.2 * loaf; p.pos.lerp(tmpGoal, ease(8)); }
@@ -655,6 +685,7 @@ return {
     for (const code of keySet) if (!shownKeys.has(code)) { keyDown(code); downAt.set(code, performance.now()); }
     shownKeys = new Set(keySet);
     const t = performance.now(), n = buttonSet.size;
+    S.mouseLeft = buttonSet.has(0); S.mouseRight = buttonSet.has(2); S.mouseMid = buttonSet.has(1);
     if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
   },
   tap(side) {
@@ -668,6 +699,9 @@ return {
     if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
     if ('leftMouse' in o) setHanded(!!o.leftMouse);
     if ('coat' in o) setCoat(coatIndex(o.coat));
+    if ('viewer' in o) viewer = !!o.viewer;
+    if ('veil' in o) veil = !!o.veil;
+    if ('mood' in o) agentMood = o.mood || '';
     if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = (+o.sleepMinutes > 0 ? clamp(+o.sleepMinutes, 1, 120) : 1e12) * 60000;
     if ('showKeyLabels' in o) {
       showKeyLabels = !!o.showKeyLabels;
@@ -678,7 +712,7 @@ return {
   setCustomCoat(c) { applyCoat(c); },
   // The mouse is being moved somewhere on the system. No position is involved; the wing goes to the mouse and nudges it.
   mouseMoved() { const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + rnd(-0.07, 0.07), -0.16, 0.16); S.wigZ = clamp(S.wigZ + rnd(-0.06, 0.06), -0.12, 0.12); },
-  clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = false; },
+  clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = S.mouseLeft = S.mouseRight = S.mouseMid = false; },
   state() { const t = performance.now(); return sleeping(t) ? 'sleeping' : S.pet || t < S.happyUntil ? 'petting' : t - S.lastKey < 3000 ? 'typing' : mouseGroup.visible && t - S.lastMouse < 2200 ? 'mouse' : 'idle'; },
   fastForwardToSleep() { S.sleepAt = performance.now(); S.lastKey = S.lastMouse = -1e9; },
   destroy() { dead = true; clearInterval(letGo); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },

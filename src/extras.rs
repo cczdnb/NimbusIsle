@@ -1364,10 +1364,13 @@ impl App {
                 self.settings.desk_pet.scale = crate::desk_pet::snap_percent(scale);
             }
             ui.separator();
-            let mut opacity = self.settings.desk_pet.opacity;
-            if setting_number(ui, "透明度", &mut opacity, 10, 100, " %", 5.0) {
-                self.settings.desk_pet.opacity = opacity.clamp(10, 100);
-            }
+            let mut opacity = crate::desk_pet::snap_opacity(self.settings.desk_pet.opacity);
+            ui.horizontal(|ui| {
+                ui.label("不透明度");
+                if ui.add(egui::Slider::new(&mut opacity, 20..=100).step_by(5.0).suffix(" %")).changed() {
+                    self.settings.desk_pet.opacity = opacity;
+                }
+            });
         });
         settings_label(ui, "外观");
         settings_card(ui, |ui| {
@@ -1397,7 +1400,13 @@ impl App {
             settings_control_row_right(ui, "键盘", |ui| {
                 settings_segmented(ui, &mut self.settings.desk_pet.layout_104, &[(false, "65%"), (true, "108")], 72.0);
             });
-            settings_hint(ui, "108 键是全配列，多了功能键、方向键、小键盘和四颗多媒体键。窗口会加宽、加高。左键绿色，右键蓝色，中键把滚轮点亮。");
+            settings_hint(ui, "108 键是全配列。左半鼠标亮绿并标 L，右半亮珊瑚并标 R，爪会挪到按下的那一半。");
+            ui.separator();
+            setting_row(ui, "面向观众", "键盘转到镜头这一面，录屏时更好看。65% 和 108 键都适用。", &mut self.settings.desk_pet.viewer);
+            ui.separator();
+            setting_row(ui, "按键音", "按下键盘时播放一声短促的按键。", &mut self.settings.desk_pet.key_sound);
+            ui.separator();
+            setting_row(ui, "鼠标音", "按下鼠标时播放一声短促的点击。", &mut self.settings.desk_pet.mouse_sound);
             ui.separator();
             setting_row(ui, "显示按键字母", "抬爪时在键上标出字母。隐私模式打开时不显示。", &mut self.settings.desk_pet.labels);
             ui.separator();
@@ -1417,7 +1426,9 @@ impl App {
             ui.separator();
             setting_row(ui, "睡觉时呼噜", "睡着以后发出声音。", &mut self.settings.desk_pet.purr_sleep);
             ui.separator();
-            setting_row(ui, "锁定点击穿透", "整窗不接收鼠标，点击落到下面的窗口。", &mut self.settings.desk_pet.click_through);
+            setting_row(ui, "贴边偷看", "自由放置拖出屏幕后只留一条，鼠标靠近再探出来。", &mut self.settings.desk_pet.edge_peek);
+            ui.separator();
+            setting_row(ui, "锁定点击穿透", "整窗不接收鼠标，点击落到下面的窗口。按住 Alt 可以临时拖动或摸。", &mut self.settings.desk_pet.click_through);
             if self.settings.desk_pet.click_through {
                 settings_hint(ui, "按住 Alt 可以临时拖动或摸猫。");
             }

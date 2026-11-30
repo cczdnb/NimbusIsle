@@ -211,6 +211,22 @@ window.createDog = function (host, options = {}) {
     }
   });
 
+  let speciesMood = '';
+  let viewerOn = false;
+  const hitBox = new THREE.Box3();
+  const hitV = new THREE.Vector3();
+  function hitRect(object) {
+    hitBox.setFromObject(object);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const x of [hitBox.min.x, hitBox.max.x]) for (const y of [hitBox.min.y, hitBox.max.y]) for (const z of [hitBox.min.z, hitBox.max.z]) {
+      hitV.set(x, y, z).project(camera);
+      const sx = (hitV.x + 1) / 2, sy = (1 - hitV.y) / 2;
+      x0 = Math.min(x0, sx); y0 = Math.min(y0, sy); x1 = Math.max(x1, sx); y1 = Math.max(y1, sy);
+    }
+    if (!isFinite(x0)) return [0.3, 0.3, 0.4, 0.4];
+    return [x0, y0, Math.max(0.05, x1 - x0), Math.max(0.05, y1 - y0)];
+  }
+
   let last = performance.now();
   function frame(now) {
     requestAnimationFrame(frame);
@@ -231,8 +247,9 @@ window.createDog = function (host, options = {}) {
       && activeAction.getClip() !== clips.Sit) {
       play('Sit', 0.3);
     }
-    dogRoot.rotation.y = 0.75 + Math.sin(t / 1400) * 0.04
-      + (down.size ? Math.sin(t / 90) * 0.03 : 0);
+    const moodTurn = speciesMood === 'ask' ? -0.25 : speciesMood === 'error' ? 0.2 : 0;
+    dogRoot.rotation.y = (viewerOn ? 0.75 + Math.PI : 0.75) + moodTurn + Math.sin(t / 1400) * 0.04
+      + (down.size || speciesMood === 'run' ? Math.sin(t / 90) * 0.03 : 0);
 
     keys.forEach(key => {
       key.mesh.position.y = 0.145 - (key.down ? 0.045 : 0);
@@ -241,5 +258,34 @@ window.createDog = function (host, options = {}) {
     renderer.render(scene, camera);
   }
   requestAnimationFrame(frame);
-  return { keys, dogRoot, clips, scene, camera, renderer, mixer: () => mixer };
+  return {
+    keys, dogRoot, clips, scene, camera, renderer, mixer: () => mixer,
+    setLayout() {},
+    setPointerNdc() {},
+    setMouseActive() {},
+    nudgeMouse() {},
+    mouseMoved() {},
+    headSideAt() { return 0; },
+    hitRegions() { return dogRoot.children.length ? [hitRect(dogRoot), hitRect(board), hitRect(mouseGroup)] : []; },
+    setInput(keySet) {
+      keys.forEach((key, code) => { key.down = keySet.has(code); });
+      if (keySet.size) {
+        typingUntil = performance.now() + 450;
+        dogRoot.rotation.x = -0.06;
+        if (clips.Idle) play('Idle', 0.12);
+      }
+    },
+    tap() { typingUntil = performance.now() + 280; },
+    setOptions(o) {
+      if ('mood' in o) speciesMood = o.mood || '';
+      if ('viewer' in o) viewerOn = !!o.viewer;
+      if (o.mood === 'done' && clips.Jump) play('Jump', 0.15, THREE.LoopOnce);
+      else if (o.mood === 'error' && clips.Sit) play('Sit', 0.2);
+      else if (o.mood === 'run' && clips.Walk) play('Walk', 0.2);
+    },
+    clear() { keys.forEach(key => { key.down = false; }); },
+    state() { return speciesMood === 'error' ? 'petting' : down.size ? 'typing' : 'idle'; },
+    flatPose() { return { show: false, head: { x: 0.5, y: 0.4 }, left: { x: 0.4, y: 0.6 }, right: { x: 0.6, y: 0.6 }, asleep: false }; },
+    destroy() { renderer.domElement.remove(); renderer.dispose(); },
+  };
 };

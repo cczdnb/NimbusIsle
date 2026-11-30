@@ -1963,6 +1963,15 @@ impl App {
         }
     }
 
+    pub fn desk_pet_mood(&self) -> &'static str {
+        self.sessions.rows.first().map(|row| match row.phase {
+            crate::agent_session::Phase::Running => "run",
+            crate::agent_session::Phase::NeedsYou => "ask",
+            crate::agent_session::Phase::Errored => "error",
+            crate::agent_session::Phase::JustFinished => "done",
+        }).unwrap_or("")
+    }
+
     pub(crate) fn session_mark_visible(&self) -> bool {
         self.module_on(SESSION_PAGE) && !self.sessions.rows.is_empty()
     }

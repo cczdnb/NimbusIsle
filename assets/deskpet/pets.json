@@ -1,0 +1,5 @@
+[
+  { "id": "cat", "script": "7paws.js", "create": "createCat" },
+  { "id": "duck", "script": "7paws-duck.js", "create": "createDuck" },
+  { "id": "dog", "script": "dog.js", "create": "createDog" }
+]

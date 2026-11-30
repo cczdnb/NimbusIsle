@@ -1,9 +1,20 @@
 'use strict';
 const stage = document.getElementById('host');
-const api = window.createCat ? window.createCat(stage, { coat: 'tuxedo', sleepMinutes: 5 }) : null;
+if (window.createCat) window.__createCat = window.createCat;
+let api = window.__createCat ? window.__createCat(stage, { coat: 'tuxedo', sleepMinutes: 5 }) : null;
+let currentSpecies = 'cat';
+let mounting = null;
 const keys = new Set();
 const buttons = new Set();
-let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo' };
+let pressedMouse = false;
+const sounds = {};
+function blip(name) {
+  const audio = sounds[name];
+  if (!audio) return;
+  audio.currentTime = 0;
+  audio.play().catch(() => {});
+}
+let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '' };
 let appliedLayout = '65';
 const mood = {
   enabled: true, annoy: 0, cross: false, crossSince: 0, lastPoke: -1e15,
@@ -117,6 +128,13 @@ let smoothX = 0.5, smoothY = 0.5;
 let audio, purrSource, purrGain;
 
 function setPurr(level) {
+  const clip = sounds.purr;
+  if (clip) {
+    if (!level) { clip.pause(); return; }
+    clip.volume = Math.max(0.05, Math.min(1, level));
+    if (clip.paused) clip.play().catch(() => {});
+    return;
+  }
   if (!level) {
     if (purrGain) purrGain.gain.value = 0;
     return;
@@ -151,6 +169,40 @@ function releaseKeys() {
   if (api) api.clear();
 }
 
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[data-pet="${src}"]`)) { resolve(); return; }
+    const script = document.createElement('script');
+    script.src = src;
+    script.dataset.pet = src;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(src));
+    document.body.appendChild(script);
+  });
+}
+
+function mountSpecies(id) {
+  if (mounting) return mounting;
+  const species = id === 'duck' || id === 'dog' ? id : 'cat';
+  mounting = (async () => {
+    if (species === 'duck') await loadScript('7paws-duck.js');
+    if (species === 'dog') {
+      await loadScript('GLTFLoader.js');
+      await loadScript('dog.js');
+    }
+    if (window.createCat && !window.__createCat) window.__createCat = window.createCat;
+    const factory = species === 'duck' ? window.createDuck : species === 'dog' ? window.createDog : window.__createCat;
+    if (!factory) return;
+    if (api && api.destroy) api.destroy();
+    stage.replaceChildren();
+    api = factory(stage, { coat: opts.coat || 'tuxedo', sleepMinutes: opts.sleepMinutes || 5 });
+    currentSpecies = species;
+    framed = '';
+    releaseKeys();
+  })().finally(() => { mounting = null; });
+  return mounting;
+}
+
 function apply(message) {
   const privacy = !!message.privacy;
   const privacyChanged = !!opts.privacy !== privacy;
@@ -158,6 +210,11 @@ function apply(message) {
   opts.privacy = privacy;
   mood.enabled = message.annoy !== false;
   stage.style.opacity = String(opts.opacity == null ? 1 : opts.opacity);
+  const species = opts.species || 'cat';
+  if (species !== currentSpecies) {
+    mountSpecies(species).then(() => { if (currentSpecies === species) apply(opts); });
+    return;
+  }
   if (!api) return;
   if (privacyChanged) releaseKeys();
   api.setOptions({
@@ -171,6 +228,9 @@ function apply(message) {
     character: opts.character || 'classic',
     fur: opts.fur !== false,
     flat: opts.engine === '2d',
+    viewer: !!opts.viewer,
+    veil: !!opts.veil,
+    mood: opts.mood || '',
   });
   const layout = (opts.layout === '108' || opts.layout === '104') ? '108' : '65';
   if (layout !== appliedLayout) {
@@ -219,6 +279,7 @@ if (window.chrome && chrome.webview) {
         if (message.repeat) return;
         keys.add(message.code);
         noteKey(performance.now());
+        if (opts.keySound !== false) blip('key');
       } else keys.delete(message.code);
       api.setInput(keys, buttons);
     } else if (message.t === 'mouse' && api) {
@@ -226,6 +287,8 @@ if (window.chrome && chrome.webview) {
       if (message.btn & 1) buttons.add(0);
       if (message.btn & 2) buttons.add(2);
       if (message.btn & 4) buttons.add(1);
+      if (opts.mouseSound !== false && buttons.size && !pressedMouse) blip('mouse');
+      pressedMouse = buttons.size > 0;
       api.setInput(opts.privacy ? new Set() : keys, buttons);
       if (message.nx != null) gaze(message.nx, message.ny, message.dx || 0, message.dy || 0);
     }
@@ -235,7 +298,7 @@ if (window.chrome && chrome.webview) {
 let framed = '';
 function postFrame() {
   if (!api || !window.chrome || !chrome.webview) return;
-  const sig = `${opts.layout}:${opts.leftMouse ? 1 : 0}:${opts.character || ''}:${opts.engine || ''}`;
+  const sig = `${opts.layout}:${opts.leftMouse ? 1 : 0}:${opts.character || ''}:${opts.engine || ''}:${currentSpecies}:${opts.viewer ? 1 : 0}`;
   if (framed === sig) return;
   const regions = api.hitRegions();
   if (!regions.length) return;
@@ -314,6 +377,13 @@ setInterval(() => {
   const level = state === 'petting' && opts.purrPet ? 0.45 : state === 'sleeping' && opts.purrSleep ? 0.18 : 0;
   setPurr(level);
 }, 180);
+
+['key', 'mouse', 'purr'].forEach((name) => {
+  const audio = new Audio(`sfx/${name}.wav`);
+  audio.preload = 'auto';
+  if (name === 'purr') audio.loop = true;
+  sounds[name] = audio;
+});
 
 (function flatFrame() {
   requestAnimationFrame(flatFrame);
