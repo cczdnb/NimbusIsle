@@ -1850,7 +1850,7 @@ impl App {
     fn lyric_bar_width(&self)->f32 {LYRIC_BAR_W+if self.pet_enabled(){48.0}else{0.0}+self.lyric_focus_space()}
     fn island_width_cap()->f32 {WIN_W-32.0}
     /// 收起岛宽：自动（0）时跟随常驻顶行；播放中再保证稳定下限，避免歌词槽过窄。
-    /// 手动时取 max(设置宽度, 常驻顶行)。均不超过屏幕上限，且不随当前歌词/歌名长短变化。
+    /// 手动时取 max(设置宽度, 常驻顶行)。播放中的媒体条还会在此基础上按当前这句加宽。
     pub(crate) fn stable_island_width(&self)->f32 {
         let cap=Self::island_width_cap();
         let resident=self.resident.target.width.min(cap);
@@ -1966,15 +1966,15 @@ impl App {
         }
     }
 
-    pub fn desk_pet_session(&self) -> (String, &'static str, String) {
-        let Some(row) = self.sessions.rows.first() else { return (String::new(), "", String::new()); };
+    pub fn desk_pet_session(&self) -> (String, String, &'static str, String) {
+        let Some(row) = self.sessions.rows.first() else { return (String::new(), String::new(), "", String::new()); };
         let phase = match row.phase {
             crate::agent_session::Phase::Running => "run",
             crate::agent_session::Phase::NeedsYou => "ask",
             crate::agent_session::Phase::Errored => "error",
             crate::agent_session::Phase::JustFinished => "done",
         };
-        (row.source.name().to_string(), phase, row.step.clone())
+        (row.id.clone(), row.source.name().to_string(), phase, row.step.clone())
     }
 
     pub(crate) fn session_mark_visible(&self) -> bool {
@@ -2039,8 +2039,12 @@ impl App {
         } else if self.effective_minimal()&&self.t>=self.notification_bell_until {
             (BAR_W_MIN, BAR_H_MIN)
         } else {
-            // 顶行仍是原来的常驻布局；播放时宽度取设置宽度与顶行内容的较大者，不随歌词伸缩。
-            let width = self.stable_island_width();
+            // 顶行仍是原来的常驻布局。播放时岛宽至少盖住顶行，当前这句更宽就跟着拉开。
+            let width = if self.auto_now_playing() {
+                self.stable_island_width().max(self.playing_bar_width).min(Self::island_width_cap())
+            } else {
+                self.stable_island_width()
+            };
             if self.auto_now_playing() {
                 (width, BAR_H + MEDIA_ROW_GAP + self.playing_bar_height.max(MEDIA_ROW_H))
             } else {
@@ -2141,6 +2145,12 @@ impl App {
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         if self.settings.clock_period!=0 { layout.widen_clock(40.0); }
         if self.settings.clock_seconds { layout.widen_clock(24.0); }
+        if let Some(label)=crate::countdown::island_label(&self.settings.countdowns, chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").unwrap_or_else(|_|chrono::Local::now().date_naive())) {
+            if layout.x[bar::CLOCK].is_some() {
+                let width=ui.ctx().fonts(|fonts| fonts.layout_no_wrap(label, theme::font(12.5, W::Semibold), theme::WHITE).mesh_bounds.width()).ceil()+12.0;
+                layout.insert_after(bar::CLOCK, width);
+            }
+        }
         if let Some(extra)=self.weather_pill_extra(&ctx){ layout.widen(bar::WEATHER,extra); }
         if self.nudge_icon_visible() && self.todo_sync.pending_nudges().len() >= 10 {
             layout.widen(bar::REMOTE_TODO, 6.0);
@@ -3274,21 +3284,31 @@ impl App {
     // 顶栏：电池 + 日期 + 时钟。药丸里的电池与时钟会「飞」到顶栏位置（共享元素过渡）。
     // ---------------------------------------------------------------
 
-    fn update_playing_bar_width(&mut self, _ctx: &egui::Context, _env: &Env) {
+    fn update_playing_bar_width(&mut self, ctx: &egui::Context, _env: &Env) {
         if !self.auto_now_playing() { return; }
-        // 宽度由设置与常驻顶行决定，不用当前歌词/歌名测量，避免长短句来回伸缩。
-        let width = self.stable_island_width();
-        let (idx, lyric) = match self.synced_lyric_display() {
-            Some((i,_)) => (i, true),
-            None => (None, false),
-        };
+        let lyric = self.synced_lyric_display().map(|(_, text)| text.to_string());
+        let idx = self.synced_lyric_display().and_then(|(index, _)| index);
         let trans = if self.settings.lyric_translation { self.inline_translation(idx) } else { String::new() };
         let font = self.settings.lyric_font();
-        let second = (lyric && !trans.is_empty()) || !lyric;
+        let lyric_on = lyric.is_some();
+        let second = (lyric_on && !trans.is_empty()) || !lyric_on;
         let progress = self.settings.lyric_progress && self.media.duration>0.1;
+        let block = crate::media_inline::measure_block_width(
+            ctx,
+            self.media.title.trim(),
+            self.media.artist.trim(),
+            lyric.as_deref(),
+            &trans,
+            font,
+            self.settings.spectrum_enabled,
+        );
+        let cap = Self::island_width_cap();
+        let needed = (crate::media_inline::PAD * 2.0 + block).min(cap);
+        // 短句不把岛收得比常驻顶行窄。长句把岛拉开，顶到屏幕边为止。
+        let width = self.stable_island_width().max(needed).min(cap);
         self.playing_bar_width = width;
         self.playing_media_w = (width - crate::media_inline::PAD * 2.0).max(80.0);
-        self.playing_bar_height = crate::media_inline::row_height(font, second, progress, self.settings.lyric_multiline && lyric);
+        self.playing_bar_height = crate::media_inline::row_height(font, second, progress, self.settings.lyric_multiline && lyric_on);
         self.playing_show_clock = false;
         self.playing_show_weather = false;
     }
@@ -3367,7 +3387,7 @@ impl App {
             karaoke,
             fade,
             anim: self.settings.lyric_anim,
-            align: self.settings.lyric_align,
+            align: crate::model::LyricAlign::Center,
             font: self.settings.lyric_font(),
             timeline,
             position: self.media.position,
@@ -3598,6 +3618,15 @@ impl App {
             }
             if let Some(x)=layout.x[bar::OFFWORK] {
                 self.paint_offwork(&c,local_cx+x,layout.widths[bar::OFFWORK],layout.pet_clearance(bar::OFFWORK),true);
+            }
+            if let Some(center)=layout.x[bar::CLOCK] {
+                let today=chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").unwrap_or_else(|_|chrono::Local::now().date_naive());
+                if let Some(label)=crate::countdown::island_label(&self.settings.countdowns, today) {
+                    let left=local_cx+center+layout.widths[bar::CLOCK]/2.0+6.0;
+                    c.text(left,17.0,&label,12.5,W::Semibold,Color32::from_rgb(255,176,168),H::Left);
+                    let width=c.text_w(&label,12.5,W::Semibold);
+                    if c.hit(left,2.0,width,26.0,"island-countdown-pill").on_hover_text("打开日程").clicked(){self.show_page(CALENDAR_PAGE);}
+                }
             }
             if self.settings.show_cpu || self.settings.show_mem {
                 c.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));

@@ -75,18 +75,18 @@ pub fn measure_block_width(
     spectrum: bool,
 ) -> f32 {
     let lyric_size = font;
-    // 歌词和译文的测量宽度封顶，长句只在槽内滚动，不能把岛宽撑开。
-    let cap = 220.0;
+    let tail = if spectrum { TEXT_TAIL } else { 16.0 };
+    // 文字按整句测量。岛会跟着变宽，直到屏幕放不下，再在槽里横滑。
+    let text_cap = (CAP - PAD * 2.0 - THUMB_MEASURE - tail).max(40.0);
     let mut text_w = if let Some(line) = lyric.filter(|s| !s.is_empty()) {
-        measure_text(ctx, line, lyric_size, W::Semibold).min(cap)
+        measure_text(ctx, line, lyric_size, W::Semibold).min(text_cap)
     } else {
         measure_text(ctx, title, TITLE_SIZE.max(font * 0.95), W::Semibold)
             .max(measure_text(ctx, artist, ARTIST_SIZE, W::Regular))
     };
     if !trans.is_empty() {
-        text_w = text_w.max(measure_text(ctx, trans, lyric_size * TRANS_SCALE, W::Regular).min(cap));
+        text_w = text_w.max(measure_text(ctx, trans, lyric_size * TRANS_SCALE, W::Regular).min(text_cap));
     }
-    let tail = if spectrum { TEXT_TAIL } else { 16.0 };
     THUMB_MEASURE + text_w + tail
 }
 
@@ -293,10 +293,9 @@ pub fn paint_inline(
     hovered: bool,
     data: &InlinePaint,
 ) -> Option<InlineAction> {
-    let mut x = content_left;
     let center_y = height / 2.0;
 
-    let thumb_x = x;
+    let thumb_x = content_left;
     let thumb_y = (height - THUMB) / 2.0;
     if let Some(([iw, ih], id)) = data.artwork {
         let uv_size = if iw > ih {
@@ -314,7 +313,6 @@ pub fn paint_inline(
         paint::note(c, thumb_x + THUMB / 2.0, center_y, 12.0, theme::WHITE);
     }
     let cover = c.hit(thumb_x, thumb_y, THUMB, THUMB, "inline-cover");
-    x += THUMB + 8.0;
 
     let right_reserve = if hovered {
         BUTTON_BLOCK_LEFT
@@ -323,8 +321,12 @@ pub fn paint_inline(
     } else {
         8.0
     };
-    let text_clip_right = anchor_right - right_reserve - 4.0;
-    let text_left = x;
+    // 左右装饰取较宽的一边，文字槽就落在岛的正中，短句不会贴着封面。
+    let bar_left = content_left - PAD;
+    let bar_right = anchor_right + 4.0;
+    let side = ((content_left + THUMB + 12.0) - bar_left).max(right_reserve + 8.0);
+    let text_left = bar_left + side;
+    let text_clip_right = (bar_right - side).max(text_left + 20.0);
     let text_max_w = (text_clip_right - text_left).max(20.0);
 
     let progress_band = if data.show_progress && data.timeline.is_some() { 8.0 } else { 0.0 };
@@ -416,7 +418,7 @@ pub fn paint_inline(
                 } else {
                     progress.clamp(0.0, 1.0)
                 };
-                c.fill(prog_l, prog_y, w, 2.0, 1.0, Color32::from_white_alpha(40));
+                c.fill(prog_l, prog_y, w, 2.0, 1.0, Color32::from_white_alpha(72));
                 let fw = (w * frac).max(if frac > 0.0 { 2.0 } else { 0.0 });
                 if fw > 0.5 {
                     c.fill(prog_l, prog_y, fw, 2.0, 1.0, theme::WHITE);

@@ -345,11 +345,11 @@ pub fn request_admin_restart() { ADMIN_RESTART.store(true, Ordering::Relaxed); }
 
 pub fn take_admin_restart() -> bool { ADMIN_RESTART.swap(false, Ordering::Relaxed) }
 
-/// 把会话页第一行收成猫这一帧要演的动作。完成和报错过一会儿就收回，岛上的列表不动。
-pub fn set_session(source: &str, phase: &str, step: &str) {
+/// 把会话页第一行收成猫这一帧要演的动作。同一次正在跑共用一只钟，完成和报错过一会儿就收回。
+pub fn set_session(id: &str, source: &str, phase: &str, step: &str) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_millis() as u64).unwrap_or(0);
     if let Ok(mut slot) = ACT.lock() {
-        let next = scene::present(&mut slot.0, now, source, phase, step);
+        let next = scene::present(&mut slot.0, now, id, source, phase, step);
         if slot.1 != next { slot.1 = next; }
     }
 }

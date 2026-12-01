@@ -3288,7 +3288,7 @@ fn settle_playing(h:&mut H){
 }
 
 #[test]
-fn playing_island_width_stays_stable_across_short_and_long_lyrics() {
+fn playing_island_width_grows_to_fit_the_current_line() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.settings.island_lyrics=false;
@@ -3299,20 +3299,20 @@ fn playing_island_width_stays_stable_across_short_and_long_lyrics() {
     assert!(h.app.auto_now_playing());
     let short_w=h.app.current_width();
     let stable=h.app.stable_island_width();
-    assert!((short_w-stable).abs()<1.0,"播放中岛宽应等于稳定宽度 short={short_w} stable={stable}");
+    assert!(short_w+0.5>=stable,"短句不能把岛收得比常驻行窄 short={short_w} stable={stable}");
     h.media.position=7.0;
-    h.app.set_lyrics("短歌名","歌手",120.0,crate::lyrics::parse_lrc("[00:05]这是一句特别特别长的歌词用来确认岛体不会跟着歌词变宽再变窄反复跳动
+    h.app.set_lyrics("短歌名","歌手",120.0,crate::lyrics::parse_lrc("[00:05]这是一句特别特别长的歌词用来确认岛体会跟着当前这句拉开而不是挤在封面和频谱中间
 [00:15]下一句"));
     settle_playing(&mut h);
     let long_w=h.app.current_width();
-    assert!((long_w-short_w).abs()<0.6,"长短歌词不应改变岛宽 short={short_w} long={long_w}");
-    // 无歌词、只用长歌名时同样稳定。
+    let cap=crate::app::WIN_W-32.0;
+    assert!(long_w>short_w+20.0 || long_w>cap-1.0,"长句应把岛拉开 short={short_w} long={long_w}");
     h.app.ly=Default::default();
-    h.media.title="一首超级超级长的歌名同样不能把岛撑宽".into();
+    h.media.title="一首超级超级长的歌名同样要把下面这条媒体栏撑开而不是挤成一行".into();
     settle_playing(&mut h);
     let title_w=h.app.current_width();
-    assert!((title_w-short_w).abs()<0.6,"长歌名不应改变岛宽 short={short_w} title={title_w}");
-    assert!(h.app.current_width()<=crate::app::WIN_W-32.0+0.5);
+    assert!(title_w>short_w+20.0 || title_w>cap-1.0,"长歌名应把岛拉开 short={short_w} title={title_w}");
+    assert!(h.app.current_width()<=cap+0.5);
 }
 
 #[test]
@@ -5905,6 +5905,8 @@ fn calendar_colors_statutory_rest_makeup_and_weekends() {
     assert_eq!(color("春节"),egui::Color32::from_rgb(82,162,255),"放假名直接写在格子里");
     assert_eq!(color("补班"),egui::Color32::from_rgb(255,176,64));
     assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains("春节") && text.galley.text().contains("放假"))),"选中后右侧仍写明放假");
+    let wash=egui::Color32::from_rgba_unmultiplied(176,42,52,70);
+    assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect) if rect.fill==wash)),"周末和法定放假日应有淡红底");
 }
 
 #[test]

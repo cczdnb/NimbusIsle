@@ -731,8 +731,8 @@ impl eframe::App for Shell {
                 edge_gap:if self.app.settings.island_shape==yunyu::model::IslandShape::Pill{app::PILL_GAP}else{0.0},
                 monitor, island, show,
             });
-            let (source, phase, step) = self.app.desk_pet_session();
-            yunyu::desk_pet::set_session(&source, phase, &step);
+            let (id, source, phase, step) = self.app.desk_pet_session();
+            yunyu::desk_pet::set_session(&id, &source, phase, &step);
             if yunyu::desk_pet::sync(&mut self.app.settings.desk_pet, anchor.as_ref()) { self.app.settings.save(); }
             if show { ctx.request_repaint_after(Duration::from_millis(33)); }
             if self.app.offwork_cover() {

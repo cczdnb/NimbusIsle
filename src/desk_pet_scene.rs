@@ -3,7 +3,7 @@
 /// 完成和报错在猫身上只留一会儿。岛上的保留时间最短也有一分钟。
 pub const ERROR_HOLD_MS: u64 = 8_500;
 pub const DONE_HOLD_MS: u64 = 6_500;
-/// 同一步骤的代打和甩尾到点就停。步骤变了再重新开始。
+/// 同一次正在跑只记一只钟。步骤名变了不重计，离开这次再跑才重新开始。
 pub const TYPE_HOLD_MS: u64 = 12_000;
 pub const TAIL_HOLD_MS: u64 = 6_000;
 pub const SESSION_KEEP_FLOOR_MS: u64 = 60_000;
@@ -240,7 +240,7 @@ pub fn reset_eco(latch: &mut EcoLatch) {
     *latch = EcoLatch::default();
 }
 
-pub fn present(latch: &mut PerformanceLatch, now_ms: u64, source: &str, phase: &str, step: &str) -> Performance {
+pub fn present(latch: &mut PerformanceLatch, now_ms: u64, id: &str, source: &str, phase: &str, step: &str) -> Performance {
     let source = source.trim();
     let phase = match phase {
         "run" | "ask" | "error" | "done" => phase,
@@ -250,8 +250,13 @@ pub fn present(latch: &mut PerformanceLatch, now_ms: u64, source: &str, phase: &
         latch.key.clear();
         return Performance::Idle;
     }
-    let action = if phase == "run" && command_step(step) { format!("tail:{step}") } else if phase == "run" { format!("type:{step}") } else { phase.to_string() };
-    let key = format!("{source}|{phase}|{action}");
+    // 钟认这一行。步骤名空了又出现、或者从 edit_file 换成别的，都不重计。
+    // 离开 run 再回来，或者换成另一行，才是下一次。用户敲键只在页面上让开，不动这只钟。
+    let episode = {
+        let id = id.trim();
+        if id.is_empty() { source.to_string() } else { id.to_string() }
+    };
+    let key = format!("{episode}|{phase}");
     if latch.key != key {
         latch.key = key;
         latch.started_ms = now_ms;
@@ -531,28 +536,34 @@ mod tests {
         assert!(DONE_HOLD_MS < SESSION_KEEP_FLOOR_MS);
         assert!(ERROR_HOLD_MS < SESSION_KEEP_FLOOR_MS);
         let mut latch = PerformanceLatch::default();
-        let typing = present(&mut latch, 0, "Cursor", "run", "edit_file");
+        let typing = present(&mut latch, 0, "row-a", "Cursor", "run", "edit_file");
         assert_eq!(typing.kind(), "type");
         assert_eq!(typing.text(), "Cursor · 写代码中…");
-        let tail = present(&mut latch, 10, "Codex", "run", "Bash");
+        let tail = present(&mut latch, 10, "row-b", "Codex", "run", "Bash");
         assert_eq!(tail.kind(), "tail");
         assert_eq!(tail.text(), "Codex · 运行命令中…");
         assert_ne!(typing.kind(), "tail");
-        let done = present(&mut latch, 20, "Claude", "done", "");
+        let done = present(&mut latch, 20, "row-c", "Claude", "done", "");
         assert_eq!(done.kind(), "done");
         assert_eq!(done.mood(), "done");
-        let still = present(&mut latch, 20 + DONE_HOLD_MS - 1, "Claude", "done", "");
+        let still = present(&mut latch, 20 + DONE_HOLD_MS - 1, "row-c", "Claude", "done", "");
         assert_eq!(still.kind(), "done");
-        let over = present(&mut latch, 20 + DONE_HOLD_MS, "Claude", "done", "");
+        let over = present(&mut latch, 20 + DONE_HOLD_MS, "row-c", "Claude", "done", "");
         assert_eq!(over, Performance::Idle);
-        let error = present(&mut latch, 100, "Cursor", "error", "");
+        let error = present(&mut latch, 100, "row-d", "Cursor", "error", "");
         assert_eq!(error.mood(), "error");
-        assert_eq!(present(&mut latch, 100 + ERROR_HOLD_MS, "Cursor", "error", ""), Performance::Idle);
+        assert_eq!(present(&mut latch, 100 + ERROR_HOLD_MS, "row-d", "Cursor", "error", ""), Performance::Idle);
         let mut typing_latch = PerformanceLatch::default();
-        assert_eq!(present(&mut typing_latch, 0, "Cursor", "run", "edit_file").kind(), "type");
-        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS, "Cursor", "run", "edit_file"), Performance::Idle, "同一步骤的代打到点就停");
-        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS, "Cursor", "run", "executable").kind(), "type", "executable 不是跑命令");
-        assert_eq!(present(&mut latch, 0, "Cursor", "ask", "").kind(), "wait");
-        assert_eq!(present(&mut latch, 0, "", "", "").kind(), "");
+        assert_eq!(present(&mut typing_latch, 0, "row-e", "Cursor", "run", "").kind(), "type");
+        assert_eq!(present(&mut typing_latch, 4_000, "row-e", "Cursor", "run", "edit_file").kind(), "type", "步骤名空了又出现不重计");
+        assert_eq!(present(&mut typing_latch, 5_000, "row-e", "Cursor", "run", "Bash").kind(), "tail", "同一次里换到命令，钟从这次开始算");
+        assert_eq!(present(&mut typing_latch, TAIL_HOLD_MS, "row-e", "Cursor", "run", "Bash"), Performance::Idle, "甩尾到点就停");
+        assert_eq!(present(&mut typing_latch, TAIL_HOLD_MS, "row-e", "Cursor", "run", "edit_file").kind(), "type", "回到写代码仍用原来的 12 秒");
+        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS, "row-e", "Cursor", "run", "other_file"), Performance::Idle, "同一次正在跑到点就停");
+        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS + 1_000, "row-e", "Cursor", "ask", "").kind(), "wait");
+        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS + 2_000, "row-e", "Cursor", "run", "edit_file").kind(), "type", "离开后再跑是下一次");
+        assert_eq!(present(&mut typing_latch, TYPE_HOLD_MS, "row-f", "Cursor", "run", "executable").kind(), "type", "executable 不是跑命令");
+        assert_eq!(present(&mut latch, 0, "row-g", "Cursor", "ask", "").kind(), "wait");
+        assert_eq!(present(&mut latch, 0, "", "", "", "").kind(), "");
     }
 }

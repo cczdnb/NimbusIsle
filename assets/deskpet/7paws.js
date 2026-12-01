@@ -297,7 +297,7 @@ function frustumEdgeX(targetNdcX, worldY, worldZ) {
   if (Math.abs(denom) < 1e-6) return 0;
   return ((targetNdcX * e[7] - e[4]) * worldY + (targetNdcX * e[11] - e[8]) * worldZ + (targetNdcX * e[15] - e[12])) / denom;
 }
-function placePeekCat() {
+function placePeekCat(peekP) {
   hindFeet.forEach(g => { g.visible = peekP < 0.3; });
   tail.visible = peekP < 0.55;
   if (peekP < 0.004) {
@@ -767,7 +767,7 @@ function frame() {
   }
 
   // paws. Front legs live on the scene, so a peek has to retarget them onto the same edge as the body.
-  const peekSign = placePeekCat();
+  const peekSign = placePeekCat(peekP);
   for (const side of ['L', 'R']) {
     const p = paws[side], since = t - p.tapAt;
     if (peekP > 0.22) {

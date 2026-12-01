@@ -348,6 +348,15 @@ pub(crate) struct Runtime {
     face_once: u16,
     face_plays: u32,
     face_showing: bool,
+    /// 已经解码的结束图。空路径表示内置图。
+    finale_stamp: String,
+    finale_note: String,
+    finale_frames: Vec<eframe::egui::ColorImage>,
+    finale_delays_ms: Vec<u32>,
+    finale_index: usize,
+    finale_frame_at: f64,
+    finale_texture: Option<eframe::egui::TextureHandle>,
+    finale_texture_index: Option<usize>,
 }
 
 impl Runtime {
@@ -585,8 +594,22 @@ impl crate::app::App {
         self.offwork.finale_day = day;
         self.offwork.finale = state;
         self.offwork.caption = caption;
+        self.sync_finale_clip();
+        if self.offwork_finale_showing() {
+            self.step_finale_frame();
+            self.ensure_finale_texture(ctx);
+        } else if self.offwork.finale_index != 0 {
+            self.offwork.finale_index = 0;
+            self.offwork.finale_frame_at = self.t;
+            self.offwork.finale_texture_index = None;
+        }
         if caption != FinaleCaption::None {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            let wait = if self.offwork_finale_showing() && self.offwork.finale_frames.len() > 1 {
+                self.offwork.finale_delays_ms.get(self.offwork.finale_index).copied().unwrap_or(100).clamp(40, 200)
+            } else {
+                200
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(u64::from(wait)));
         }
     }
 
@@ -631,7 +654,7 @@ impl crate::app::App {
         let label = remain.to_string();
         crate::shape::fill(painter, panel, flare, flare_h, radius, Color32::WHITE, feather);
         let card = Card::new(ui, panel.min, panel);
-        let texture = finale_texture(ui.ctx());
+        let texture = self.offwork.finale_texture.clone().unwrap_or_else(|| finale_texture(ui.ctx()));
         let image_h = (panel.height() - FINALE_TEXT_H).max(1.0);
         card.painter.image(
             texture.id(),
@@ -685,6 +708,198 @@ impl crate::app::App {
 const FINALE_W: f32 = 240.0;
 const FINALE_IMAGE_H: f32 = 240.0 * 393.0 / 566.0;
 const FINALE_TEXT_H: f32 = 36.0;
+
+const FINALE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const FINALE_MAX_EDGE: u32 = 1600;
+const FINALE_STORE_EDGE: u32 = 480;
+const FINALE_MAX_FRAMES: usize = 48;
+
+struct FinaleClip {
+    frames: Vec<eframe::egui::ColorImage>,
+    delays_ms: Vec<u32>,
+}
+
+fn finale_stamp(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let meta = std::fs::metadata(path).ok();
+    let mtime = meta.as_ref().and_then(|meta| meta.modified().ok()).and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_millis()).unwrap_or(0);
+    let len = meta.map(|meta| meta.len()).unwrap_or(0);
+    format!("{path}|{mtime}|{len}")
+}
+
+fn rgba_frame(image: image::RgbaImage) -> eframe::egui::ColorImage {
+    eframe::egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())
+}
+
+fn fit_finale(image: image::DynamicImage) -> Result<image::RgbaImage, String> {
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 || width > FINALE_MAX_EDGE || height > FINALE_MAX_EDGE {
+        return Err(format!("边长要在 1 到 {FINALE_MAX_EDGE} 像素之间"));
+    }
+    let long = width.max(height);
+    if long <= FINALE_STORE_EDGE {
+        return Ok(image.into_rgba8());
+    }
+    let scale = FINALE_STORE_EDGE as f32 / long as f32;
+    let width = ((width as f32) * scale).round().max(1.0) as u32;
+    let height = ((height as f32) * scale).round().max(1.0) as u32;
+    Ok(image.resize(width, height, image::imageops::FilterType::Triangle).into_rgba8())
+}
+
+fn decode_finale(bytes: &[u8], gif: bool) -> Result<FinaleClip, String> {
+    if bytes.len() as u64 > FINALE_MAX_BYTES {
+        return Err("图片要在 8 MB 以内".into());
+    }
+    if gif {
+        use image::AnimationDecoder;
+        use image::ImageDecoder;
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|err| format!("这张 GIF 打不开：{err}"))?;
+        let (width, height) = decoder.dimensions();
+        if width == 0 || height == 0 || width > FINALE_MAX_EDGE || height > FINALE_MAX_EDGE {
+            return Err(format!("边长要在 1 到 {FINALE_MAX_EDGE} 像素之间"));
+        }
+        let mut frames = Vec::new();
+        let mut delays_ms = Vec::new();
+        for frame in decoder.into_frames() {
+            if frames.len() >= FINALE_MAX_FRAMES {
+                return Err(format!("GIF 最多 {FINALE_MAX_FRAMES} 帧"));
+            }
+            let frame = frame.map_err(|err| format!("这张 GIF 打不开：{err}"))?;
+            let (numer, denom) = frame.delay().numer_denom_ms();
+            let ms = if denom == 0 { 100 } else { numer / denom };
+            let ms = if ms == 0 { 100 } else { ms.clamp(20, 10_000) };
+            delays_ms.push(ms);
+            let fitted = fit_finale(image::DynamicImage::ImageRgba8(frame.into_buffer()))?;
+            frames.push(rgba_frame(fitted));
+        }
+        if frames.is_empty() {
+            return Err("这张 GIF 没有画面".into());
+        }
+        if frames.len() == 1 {
+            delays_ms[0] = 0;
+        }
+        return Ok(FinaleClip { frames, delays_ms });
+    }
+    let image = image::load_from_memory(bytes).map_err(|err| format!("这张 PNG 打不开：{err}"))?;
+    Ok(FinaleClip { frames: vec![rgba_frame(fit_finale(image)?)], delays_ms: vec![0] })
+}
+
+fn builtin_finale() -> FinaleClip {
+    let decoded = image::load_from_memory(include_bytes!("../assets/pet/offwork-end.png")).expect("下班倒计时结束图");
+    FinaleClip { frames: vec![rgba_frame(decoded.into_rgba8())], delays_ms: vec![0] }
+}
+
+pub(crate) fn finale_extension(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref() {
+        Some("png") => Some("png"),
+        Some("gif") => Some("gif"),
+        _ => None,
+    }
+}
+
+pub(crate) fn install_offwork_finale(src: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let ext = finale_extension(src).ok_or_else(|| "只接受 PNG 或 GIF".to_string())?;
+    let meta = std::fs::metadata(src).map_err(|_| "读不到这张图".to_string())?;
+    if !meta.is_file() {
+        return Err("请选一个文件".into());
+    }
+    if meta.len() > FINALE_MAX_BYTES {
+        return Err("图片要在 8 MB 以内".into());
+    }
+    let bytes = std::fs::read(src).map_err(|_| "读不到这张图".to_string())?;
+    decode_finale(&bytes, ext == "gif")?;
+    let dir = crate::model::config_dir().join("offwork");
+    std::fs::create_dir_all(&dir).map_err(|_| "存不到本机数据目录".to_string())?;
+    let dest = dir.join(format!("finale.{ext}"));
+    let other = dir.join(if ext == "png" { "finale.gif" } else { "finale.png" });
+    let _ = std::fs::remove_file(other);
+    std::fs::write(&dest, bytes).map_err(|_| "存不到本机数据目录".to_string())?;
+    Ok(dest)
+}
+
+pub(crate) fn clear_offwork_finale() {
+    let dir = crate::model::config_dir().join("offwork");
+    let _ = std::fs::remove_file(dir.join("finale.png"));
+    let _ = std::fs::remove_file(dir.join("finale.gif"));
+}
+
+impl crate::app::App {
+    fn sync_finale_clip(&mut self) {
+        let wanted = self.settings.offwork_finale.trim();
+        let stamp = finale_stamp(wanted);
+        if self.offwork.finale_stamp == stamp && !self.offwork.finale_frames.is_empty() {
+            return;
+        }
+        let clip = if wanted.is_empty() {
+            self.offwork.finale_note.clear();
+            builtin_finale()
+        } else {
+            match std::fs::read(wanted) {
+                Ok(bytes) => match decode_finale(&bytes, wanted.to_ascii_lowercase().ends_with(".gif")) {
+                    Ok(clip) => {
+                        self.offwork.finale_note.clear();
+                        clip
+                    }
+                    Err(err) => {
+                        self.offwork.finale_note = format!("{err}。仍用内置图。");
+                        builtin_finale()
+                    }
+                },
+                Err(_) => {
+                    self.offwork.finale_note = "找不到这张图。仍用内置图。".into();
+                    builtin_finale()
+                }
+            }
+        };
+        self.offwork.finale_stamp = stamp;
+        self.offwork.finale_frames = clip.frames;
+        self.offwork.finale_delays_ms = clip.delays_ms;
+        self.offwork.finale_index = 0;
+        self.offwork.finale_frame_at = self.t;
+        self.offwork.finale_texture = None;
+        self.offwork.finale_texture_index = None;
+    }
+
+    fn step_finale_frame(&mut self) {
+        let count = self.offwork.finale_frames.len();
+        if count <= 1 {
+            self.offwork.finale_index = 0;
+            return;
+        }
+        let delay = self.offwork.finale_delays_ms.get(self.offwork.finale_index).copied().unwrap_or(100).max(20) as f64 / 1000.0;
+        if self.t - self.offwork.finale_frame_at >= delay {
+            self.offwork.finale_index = (self.offwork.finale_index + 1) % count;
+            self.offwork.finale_frame_at = self.t;
+        }
+    }
+
+    fn ensure_finale_texture(&mut self, ctx: &eframe::egui::Context) {
+        let index = self.offwork.finale_index;
+        if self.offwork.finale_texture_index == Some(index) && self.offwork.finale_texture.is_some() {
+            return;
+        }
+        let Some(frame) = self.offwork.finale_frames.get(index).cloned() else { return };
+        let texture = ctx.load_texture("offwork-finale-live", frame, eframe::egui::TextureOptions::LINEAR);
+        crate::skin_paint::mark_colored(texture.id());
+        self.offwork.finale_texture = Some(texture);
+        self.offwork.finale_texture_index = Some(index);
+    }
+
+    pub(crate) fn offwork_finale_note(&self) -> &str {
+        &self.offwork.finale_note
+    }
+
+    pub(crate) fn set_offwork_finale_note(&mut self, note: String) {
+        self.offwork.finale_note = note;
+    }
+
+    pub(crate) fn reload_offwork_finale(&mut self) {
+        self.offwork.finale_stamp.clear();
+        self.offwork.finale_frames.clear();
+    }
+}
 
 fn finale_texture(ctx: &eframe::egui::Context) -> eframe::egui::TextureHandle {
     let key = eframe::egui::Id::new("offwork-finale");
@@ -1174,14 +1389,64 @@ mod tests {
         settings.offwork_start = 9 * 60 + 15;
         settings.offwork_end = 18 * 60 + 30;
         settings.offwork_weekdays = false;
+        settings.offwork_finale = dir.join("offwork").join("finale.png").to_string_lossy().to_string();
         settings.save();
         let loaded = Settings::load();
         assert!(loaded.offwork);
         assert_eq!(loaded.offwork_start, 9 * 60 + 15);
         assert_eq!(loaded.offwork_end, 18 * 60 + 30);
         assert!(!loaded.offwork_weekdays);
+        assert_eq!(loaded.offwork_finale, settings.offwork_finale);
         let text = std::fs::read_to_string(dir.join("settings.txt")).unwrap();
         assert!(!text.contains("offwork_mode"));
         assert!(!text.contains("按打卡"));
+    }
+
+    #[test]
+    fn finale_image_accepts_png_and_gif_within_limits() {
+        assert_eq!(finale_extension(std::path::Path::new("end.PNG")), Some("png"));
+        assert_eq!(finale_extension(std::path::Path::new("end.gif")), Some("gif"));
+        assert_eq!(finale_extension(std::path::Path::new("end.jpg")), None);
+
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let clip = decode_finale(&png, false).unwrap();
+        assert_eq!(clip.frames.len(), 1);
+        assert_eq!(clip.delays_ms, vec![0]);
+
+        let mut wide = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1601, 1))
+            .write_to(&mut std::io::Cursor::new(&mut wide), image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode_finale(&wide, false).is_err());
+
+        let frame = |pixel: u8, ms: u32| {
+            image::Frame::from_parts(
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([pixel, 0, 0, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(ms, 1),
+            )
+        };
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif).encode_frames([frame(1, 50), frame(2, 80)]).unwrap();
+        let clip = decode_finale(&gif, true).unwrap();
+        assert_eq!(clip.frames.len(), 2);
+        assert_eq!(clip.delays_ms, vec![50, 80]);
+
+        let mut still = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut still).encode_frames([frame(3, 50)]).unwrap();
+        assert_eq!(decode_finale(&still, true).unwrap().delays_ms, vec![0]);
+
+        let mut many = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut many)
+            .encode_frames((0..49).map(|index| frame(index as u8, 40)))
+            .unwrap();
+        match decode_finale(&many, true) {
+            Err(err) => assert!(err.contains("48"), "{err}"),
+            Ok(_) => panic!("49 帧不该通过"),
+        }
     }
 }

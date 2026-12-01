@@ -23,6 +23,7 @@ pub mod bt;
 pub mod calendar;
 pub mod almanac;
 pub mod holidays;
+mod countdown;
 mod calendar_ui;
 mod local_calendar;
 mod calendar_editor;

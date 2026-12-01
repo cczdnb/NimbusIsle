@@ -1151,6 +1151,34 @@ pub(crate) fn settings_segmented<T:PartialEq+Copy>(ui:&mut egui::Ui,value:&mut T
     changed
 }
 
+/// 结束图来源。选中块填实。自定义即使已选中，再点一次仍会打开选择框。
+fn finale_source_switch(ui: &mut egui::Ui, using_custom: bool, custom_label: &str) -> Option<bool> {
+    let ctx = &ui.ctx().clone();
+    let mut choice = None;
+    egui::Frame::new().fill(settings_color(ctx, Color32::from_rgb(28, 28, 30), Color32::from_rgb(230, 233, 238)))
+        .corner_radius(8.0).inner_margin(3).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (custom, label) in [(false, "内置图"), (true, custom_label)] {
+                    let selected = using_custom == custom;
+                    let text = egui::RichText::new(label).size(12.0).color(if selected {
+                        settings_color(ctx, Color32::WHITE, Color32::from_rgb(30, 34, 41))
+                    } else {
+                        settings_color(ctx, Color32::from_gray(200), Color32::from_gray(70))
+                    });
+                    let button = egui::Button::new(text)
+                        .fill(if selected { settings_color(ctx, Color32::from_rgb(72, 72, 76), Color32::WHITE) } else { Color32::TRANSPARENT })
+                        .stroke(egui::Stroke::NONE).corner_radius(6.0);
+                    let width = ctx.fonts(|fonts| fonts.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), Color32::WHITE).size().x) + 20.0;
+                    if ui.add_sized([width.max(72.0), 26.0], button).clicked() && (custom || !selected) {
+                        choice = Some(custom);
+                    }
+                }
+            });
+        });
+    choice
+}
+
 /// 选项行：标签列之后紧跟控件，同一卡片里所有控件左缘对齐成一条竖线。
 pub(crate) fn settings_control_row_right(ui:&mut egui::Ui,title:&str,controls:impl FnOnce(&mut egui::Ui))->egui::Response{
     settings_control_row(ui,title,SETTINGS_LABEL_W,|ui|ui.horizontal(|ui|controls(ui)).response)
@@ -1355,6 +1383,41 @@ impl App {
         setting_row(ui,"只在工作日","周六日不显示倒计时",&mut self.settings.offwork_weekdays);
         ui.separator();
         setting_row(ui,"倒计时专属表情","打开后按上下班时段播放专属表情。关掉则用现在的表情。",&mut self.settings.offwork_own_faces);
+        ui.separator();
+        let finale_path = self.settings.offwork_finale.to_ascii_lowercase();
+        let using_custom = finale_path.ends_with(".gif") || finale_path.ends_with(".png");
+        let custom_label = if finale_path.ends_with(".gif") { "自定义 GIF" } else if finale_path.ends_with(".png") { "自定义 PNG" } else { "自定义" };
+        settings_control_row_right(ui,"结束图",|ui|{
+            let Some(custom) = finale_source_switch(ui, using_custom, custom_label) else { return };
+            if custom {
+                match crate::system::pick_files_for("选择倒计时图片（PNG 或 GIF）", false) {
+                    Ok(files) => {
+                        if let Some(path) = files.first() {
+                            match crate::offwork::install_offwork_finale(path) {
+                                Ok(saved) => {
+                                    self.settings.offwork_finale = saved.to_string_lossy().to_string();
+                                    self.set_offwork_finale_note(String::new());
+                                    self.reload_offwork_finale();
+                                    self.settings.save();
+                                }
+                                Err(err) => self.set_offwork_finale_note(err),
+                            }
+                        }
+                    }
+                    Err(err) => self.set_offwork_finale_note(format!("打不开选择框：{err}")),
+                }
+            } else {
+                crate::offwork::clear_offwork_finale();
+                self.settings.offwork_finale.clear();
+                self.set_offwork_finale_note(String::new());
+                self.reload_offwork_finale();
+                self.settings.save();
+            }
+        });
+        if !self.offwork_finale_note().is_empty() {
+            settings_hint(ui, self.offwork_finale_note());
+        }
+        settings_hint(ui, if using_custom { "再点一次自定义可以换一张。最后 5 秒仍是黑底白字。" } else { "点自定义可以换成 PNG 或 GIF。最后 5 秒仍是黑底白字。" });
         settings_hint(ui,"每天走到这个钟点。倒计时算进自动宽度；只有顶到屏幕边，才会先收起内存和 CPU。");
         let status=self.offwork_status();
         ui.label(egui::RichText::new(status).size(12.0).color(settings_color(&ui.ctx().clone(),Color32::from_gray(170),Color32::from_gray(90))));
@@ -2236,6 +2299,52 @@ impl App {
                             });
                         }
                         if ui.add_sized([ui.available_width(),34.0],egui::Button::new("打开日程")).clicked(){self.open_calendar(None);}
+                        settings_label(ui,"倒数日");
+                        settings_hint(ui,"最多三条。日程页列出全部，岛上只显示打开了开关的那一条。");
+                        let draft_id=egui::Id::new("countdown-draft");
+                        let mut draft=ui.data(|data|data.get_temp::<crate::countdown::Draft>(draft_id)).unwrap_or_else(crate::countdown::Draft::today);
+                        let mut save_countdowns=false;
+                        settings_card(ui,|ui|{
+                            let mut remove=None;
+                            let mut show=None;
+                            for (index,item) in self.settings.countdowns.iter().enumerate(){
+                                ui.horizontal(|ui|{
+                                    ui.label(egui::RichText::new(format!("{}  {}",item.name,item.date.format("%Y-%m-%d"))).size(13.0));
+                                    let mut on=item.on_island;
+                                    if ui.checkbox(&mut on,"岛上").on_hover_text("岛上只显示这一条").changed(){show=Some((index,on));}
+                                    if ui.small_button("删除").clicked(){remove=Some(index);}
+                                });
+                            }
+                            if let Some(index)=remove{self.settings.countdowns.remove(index);save_countdowns=true;}
+                            else if let Some((index,on))=show {
+                                if on {crate::countdown::show_on_island(&mut self.settings.countdowns,index);}
+                                else if let Some(item)=self.settings.countdowns.get_mut(index){item.on_island=false;}
+                                save_countdowns=true;
+                            }
+                            if self.settings.countdowns.len()<crate::countdown::MAX {
+                                ui.horizontal(|ui|{
+                                    ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("名字，最多 8 个字").desired_width(140.0));
+                                    ui.add(egui::DragValue::new(&mut draft.year).range(2000..=2100));
+                                    ui.label("年");
+                                    ui.add(egui::DragValue::new(&mut draft.month).range(1..=12));
+                                    ui.label("月");
+                                    ui.add(egui::DragValue::new(&mut draft.day).range(1..=31));
+                                    ui.label("日");
+                                });
+                                let ready=draft.countdown().is_some();
+                                if ui.add_enabled(ready,egui::Button::new("添加")).clicked(){
+                                    if let Some(mut item)=draft.countdown(){
+                                        item.on_island=!self.settings.countdowns.iter().any(|saved|saved.on_island);
+                                        self.settings.countdowns.push(item);
+                                        self.settings.countdowns=crate::countdown::parse(&crate::countdown::format(&self.settings.countdowns));
+                                        draft.name.clear();
+                                        save_countdowns=true;
+                                    }
+                                }
+                            }
+                        });
+                        ui.data_mut(|data|data.insert_temp(draft_id,draft));
+                        if save_countdowns{self.settings.save();}
                         settings_label(ui,"选择日历平台");
                         settings_card(ui,|ui|{
                             egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(29,29,31),Color32::from_rgb(236,239,244))).corner_radius(8.0).inner_margin(3).show(ui,|ui|{

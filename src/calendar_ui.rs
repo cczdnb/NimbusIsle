@@ -316,6 +316,9 @@ impl App {
             let selected=*date==self.calendar.view.day;
             let in_month=date.year()==month.year() && date.month()==month.month();
             let hit=c.hit(x-pitch_x/2.0,num_y-8.0,pitch_x,pitch_y,("calendar-day",date));
+            if matches!(crate::holidays::badge(*date), Some(crate::holidays::Badge::Rest)) {
+                c.fill(x-pitch_x/2.0+1.0,num_y-7.0,pitch_x-2.0,pitch_y-2.0,4.0,Color32::from_rgba_unmultiplied(176,42,52,70));
+            }
             if selected || hit.hovered(){c.circle(x,num_y,6.0,if selected{accent}else{Color32::from_gray(36)});}
             if *date==today && !selected{c.ring(x,num_y,6.0,0.8,accent);}
             let number_color=if selected{theme::WHITE}else if in_month{Color32::from_gray(219)}else{Color32::from_gray(82)};
@@ -341,7 +344,9 @@ impl App {
         let day=self.calendar.view.day;
         let almanac=crate::almanac::describe(day);
         let beside=crate::holidays::beside(day,&almanac.beside);
-        let heading=format!("{} · {}月{}日",if day==today{"今天"}else{["周一","周二","周三","周四","周五","周六","周日"][day.weekday().num_days_from_monday() as usize]},day.month(),day.day());
+        let mut heading=format!("{} · {}月{}日",if day==today{"今天"}else{["周一","周二","周三","周四","周五","周六","周日"][day.weekday().num_days_from_monday() as usize]},day.month(),day.day());
+        let countdowns=crate::countdown::parse(&crate::countdown::format(&self.settings.countdowns));
+        if let Some(item)=countdowns.iter().find(|item| item.date==day){heading.push_str(" · ");heading.push_str(&item.name);}
         c.text(right,34.0,&c.fit(&beside,8.0,W::Regular,right_w-58.0),8.0,W::Regular,muted,H::Left);
         let status=if self.calendar.view.loading{"同步中".to_string()}else if !self.calendar.view.error.is_empty(){"重试同步".to_string()}else if !self.calendar.view.warning.is_empty(){"部分同步".to_string()}else {let at=self.calendar.feeds.iter().map(|feed|feed.last_sync.as_str()).max().unwrap_or(&self.calendar.last_sync);if at.is_empty(){"".into()}else{format!("{} 更新",at.split_whitespace().last().unwrap_or(""))}};
         c.text(right_end,34.0,&status,7.4,W::Regular,muted,H::Right);
@@ -362,6 +367,14 @@ impl App {
             if c.hit(right_end-ended_w,34.0,ended_w,18.0,"calendar-toggle-ended").clicked(){toggle_ended=true;}
         }
         c.text(right,56.0,&c.fit(&almanac.advice,8.0,W::Regular,right_w),8.0,W::Regular,muted,H::Left);
+        let shift=if countdowns.is_empty(){0.0}else{countdowns.len() as f32*16.0+2.0};
+        for (i,item) in countdowns.iter().enumerate() {
+            let y=68.0+i as f32*16.0;
+            c.text(right,y,&c.fit(&item.name,9.0,W::Semibold,right_w-78.0),9.0,W::Semibold,theme::WHITE,H::Left);
+            let phrase=crate::countdown::phrase(item.date,today);
+            let color=if item.date<today{muted}else{accent};
+            c.text(right_end,y,&phrase,9.0,W::Regular,color,H::Right);
+        }
         let mut events:Vec<_>=all_events.into_iter().filter(|entry|show_ended || !has_ended(entry.event,now)).collect();
         events.sort_by_key(|entry|(has_ended(entry.event,now),!entry.event.all_day,entry.event.start));
         let mut connect=false;let mut add_local=false;
@@ -372,14 +385,14 @@ impl App {
         first=first.min(max);
         if featured_index.is_none() {
             let message=if self.calendar.view.loading && events.is_empty(){"正在获取日程…"}else if !self.calendar.view.error.is_empty() && events.is_empty(){"暂时无法获取日程"}else if !self.calendar.view.warning.is_empty() && events.is_empty(){"部分日程未同步"}else if ended_count>0 && events.is_empty(){"当天日程已结束"}else if events.is_empty(){"当天暂无日程"}else{"暂无待开始的定时日程"};
-            c.centered_text(right+right_w/2.0,76.0,message,11.0,W::Regular,theme::GRAY,H::Center);
+            c.centered_text(right+right_w/2.0,76.0+shift,message,11.0,W::Regular,theme::GRAY,H::Center);
             if events.is_empty(){
-                let (button,b)=paint::capsule(c,right,93.0,74.0,20.0,"calendar-empty-add",theme::BTN,theme::BTN_HOVER);
-                b.centered_text(right+37.0,103.0,"＋ 添加日程",9.0,W::Regular,theme::WHITE,H::Center);
+                let (button,b)=paint::capsule(c,right,93.0+shift,74.0,20.0,"calendar-empty-add",theme::BTN,theme::BTN_HOVER);
+                b.centered_text(right+37.0,103.0+shift,"＋ 添加日程",9.0,W::Regular,theme::WHITE,H::Center);
                 if button.clicked(){add_local=true;}
                 if self.calendar_configs().is_empty(){
-                    c.centered_text(right+118.0,103.0,"连接日历",9.0,W::Regular,muted,H::Center);
-                    if c.hit(right+82.0,93.0,72.0,20.0,"calendar-connect").clicked(){connect=true;}
+                    c.centered_text(right+118.0,103.0+shift,"连接日历",9.0,W::Regular,muted,H::Center);
+                    if c.hit(right+82.0,93.0+shift,72.0,20.0,"calendar-connect").clicked(){connect=true;}
                 }
             }
         }
@@ -388,23 +401,23 @@ impl App {
         let remaining=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index).map(|(_,entry)|(entry,false)).skip(first).take(4);
         for (i,(entry,featured)) in featured.chain(remaining).enumerate() {
             let event=entry.event;
-            let (y,height,cy,size,mut x,icon_size)=if featured{(52.0,68.0,93.0,14.0,right+2.0,16.0)}else{let y=130.0+(i-usize::from(featured_index.is_some())) as f32*18.8;(y,18.8,y+8.0,10.2,right+36.0,13.0)};
+            let (y,height,cy,size,mut x,icon_size)=if featured{(52.0+shift,68.0,93.0+shift,14.0,right+2.0,16.0)}else{let y=130.0+shift+(i-usize::from(featured_index.is_some())) as f32*18.8;(y,18.8,y+8.0,10.2,right+36.0,13.0)};
             let selected=focus.as_deref()==Some(entry_key(event).as_str());
             let hit=c.hit(right,y,right_w,height,("calendar-event",entry_key(event)));
             if selected || hit.hovered(){c.fill(right,y,right_w,height,5.0,Color32::from_gray(if selected{29}else{20}));}
             let time=if event.all_day{"全天".to_string()}else if event_day(event)!=Some(day){"跨天".to_string()}else{chrono::DateTime::from_timestamp(event.start,0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string()};
             if featured {
-                c.centered_text(right+2.0,68.0,&time,23.0,W::Semibold,theme::WHITE,H::Left);
+                c.centered_text(right+2.0,68.0+shift,&time,23.0,W::Semibold,theme::WHITE,H::Left);
                 let status=event_status(event,now,today);
                 let width=(c.text_w(&status,7.5,W::Semibold)+14.0).max(46.0);
                 let ended=event.end.is_some_and(|end|end<=now);
-                c.fill(right_end-width,60.0,width,14.0,7.0,if ended{theme::BTN}else{Color32::from_rgb(28,48,68)});
-                c.centered_text(right_end-width/2.0,67.0,&status,7.5,W::Semibold,if ended{muted}else{accent},H::Center);
+                c.fill(right_end-width,60.0+shift,width,14.0,7.0,if ended{theme::BTN}else{Color32::from_rgb(28,48,68)});
+                c.centered_text(right_end-width/2.0,67.0+shift,&status,7.5,W::Semibold,if ended{muted}else{accent},H::Center);
                 if let Some(end)=event.end.and_then(|end|chrono::DateTime::from_timestamp(end,0)).map(|end|end.with_timezone(&chrono::Local)) {
                     let label=if event.all_day {format!("截至 {}",(end-chrono::Duration::seconds(1)).format("%m-%d"))}else{format!("{} 结束",end.format(if end.date_naive()==day{"%H:%M"}else{"%m-%d %H:%M"}))};
-                    c.centered_text(right+2.0,110.0,&label,8.4,W::Regular,muted,H::Left);
+                    c.centered_text(right+2.0,110.0+shift,&label,8.4,W::Regular,muted,H::Left);
                 }
-                c.seg((right+2.0,121.0),(right_end,121.0),0.6,Color32::from_gray(39));
+                c.seg((right+2.0,121.0+shift),(right_end,121.0+shift),0.6,Color32::from_gray(39));
             }else{c.centered_text(right+2.0,cy,&time,8.7,W::Regular,if selected{accent}else{muted},H::Left);}
             let sources=entry.sources.iter().map(|source|source.label()).collect::<Vec<_>>().join(" · ");
             let mut kinds=Vec::new();

@@ -101,6 +101,15 @@ impl Layout {
     }
     pub fn balance_tail(&mut self,position:usize,extra:f32){self.widen(quota_slot(position),extra);}
     pub fn widen_clock(&mut self, extra:f32) {self.widen(CLOCK,extra);}
+    /// 在某个槽右侧空出 extra，后面的项让开，总宽增加。
+    pub fn insert_after(&mut self, slot: usize, extra: f32) {
+        if extra <= 0.0 { return; }
+        let Some(center) = self.x.get(slot).copied().flatten() else { return; };
+        for x in self.x.iter_mut().flatten() {
+            if *x > center { *x += extra; }
+        }
+        self.width += extra;
+    }
     pub fn hide_slot(&mut self, slot: usize) {
         let Some(center)=self.x.get(slot).copied().flatten() else {return;};
         let removed=self.widths.get(slot).copied().unwrap_or(0.0)+12.0;
