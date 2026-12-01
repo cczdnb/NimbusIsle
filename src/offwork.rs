@@ -17,6 +17,63 @@ pub(crate) struct Rule {
     pub soon: u32,
 }
 
+/// 某一天的上下班覆盖。缺的那一项用设置里的默认钟点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DayHours {
+    pub date: chrono::NaiveDate,
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+}
+
+impl DayHours {
+    fn path() -> std::path::PathBuf { crate::model::config_dir().join("offwork-today.txt") }
+
+    /// 读今天的覆盖。文件里是别的日期时删掉，避免过期数据留在磁盘上。
+    pub(crate) fn load() -> Option<Self> {
+        let text = std::fs::read_to_string(Self::path()).ok()?;
+        let mut date = None;
+        let mut start = None;
+        let mut end = None;
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key.trim() {
+                "date" => date = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok(),
+                "start" => start = value.trim().parse::<u32>().ok().filter(|minute| *minute < 1440),
+                "end" => end = value.trim().parse::<u32>().ok().filter(|minute| *minute < 1440),
+                _ => {}
+            }
+        }
+        let date = date?;
+        if start.is_none() && end.is_none() { return None; }
+        if date != chrono::Local::now().date_naive() {
+            Self::remove();
+            return None;
+        }
+        Some(Self { date, start, end })
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        let mut body = format!("date={}\n", self.date.format("%Y-%m-%d"));
+        if let Some(start) = self.start { body.push_str(&format!("start={start}\n")); }
+        if let Some(end) = self.end { body.push_str(&format!("end={end}\n")); }
+        crate::model::atomic_write(&path, body.as_bytes())
+    }
+
+    fn remove() { let _ = std::fs::remove_file(Self::path()); }
+}
+
+pub(crate) fn clocks_for(default_start: u32, default_end: u32, day: Option<&DayHours>, today: chrono::NaiveDate) -> (u32, u32) {
+    let mut start = default_start.min(1439);
+    let mut end = default_end.min(1439);
+    if let Some(day) = day.filter(|day| day.date == today) {
+        if let Some(value) = day.start { start = value.min(1439); }
+        if let Some(value) = day.end { end = value.min(1439); }
+    }
+    (start, end)
+}
+
 impl Rule {
     pub(crate) fn from_settings(s: &Settings) -> Self {
         Self {
@@ -300,8 +357,58 @@ impl Runtime {
 }
 
 impl crate::app::App {
+    pub(crate) fn offwork_clocks(&self) -> (u32, u32) {
+        clocks_for(self.settings.offwork_start, self.settings.offwork_end, self.offwork_today.as_ref(), chrono::Local::now().date_naive())
+    }
+
+    fn offwork_rule(&self) -> Rule {
+        let mut rule = Rule::from_settings(&self.settings);
+        let (start, end) = self.offwork_clocks();
+        rule.fixed_start = start;
+        rule.fixed_end = end;
+        rule
+    }
+
+    pub(crate) fn offwork_today_hint(&self) -> Option<String> {
+        let today = chrono::Local::now().date_naive();
+        if self.offwork_today.as_ref().is_none_or(|day| day.date != today) { return None; }
+        let (start, end) = self.offwork_clocks();
+        Some(format!("今天按 {:02}:{:02}–{:02}:{:02}。这是本机程序下发的，午夜后回到上面的时间。", start / 60, start % 60, end / 60, end % 60))
+    }
+
+    fn expire_offwork_today(&mut self) {
+        let today = chrono::Local::now().date_naive();
+        if self.offwork_today.as_ref().is_some_and(|day| day.date != today) {
+            self.offwork_today = None;
+            DayHours::remove();
+        }
+    }
+
+    pub fn apply_offwork(&mut self, command: crate::webhook::OffworkCommand) -> Result<crate::webhook::OffworkApplied, String> {
+        let today = chrono::Local::now().date_naive();
+        match command {
+            crate::webhook::OffworkCommand::Clear => {
+                self.offwork_today = None;
+                DayHours::remove();
+                let (start, end) = self.offwork_clocks();
+                Ok(crate::webhook::OffworkApplied { date: today, start, end, cleared: true })
+            }
+            crate::webhook::OffworkCommand::Set { date, start, end } => {
+                if date != today { return Err("只能下发今天的上下班时间".into()); }
+                if start.is_none() && end.is_none() { return Err("需要 start 或 end".into()); }
+                let start_at = start.unwrap_or(self.settings.offwork_start.min(1439));
+                let end_at = end.unwrap_or(self.settings.offwork_end.min(1439));
+                if start_at >= end_at { return Err("上班时间要早于下班时间".into()); }
+                let day = DayHours { date, start, end };
+                day.save().map_err(|_| "无法保存今天的上下班时间".to_string())?;
+                self.offwork_today = Some(day);
+                Ok(crate::webhook::OffworkApplied { date, start: start_at, end: end_at, cleared: false })
+            }
+        }
+    }
+
     pub(crate) fn offwork_phase(&self) -> Phase {
-        phase(&chrono::Local::now(), &Rule::from_settings(&self.settings))
+        phase(&chrono::Local::now(), &self.offwork_rule())
     }
 
     pub(crate) fn offwork_live(&self) -> bool {
@@ -310,11 +417,12 @@ impl crate::app::App {
 
     pub(crate) fn offwork_status(&self) -> String {
         let now = chrono::Local::now();
-        let rule = Rule::from_settings(&self.settings);
+        let rule = self.offwork_rule();
         describe(&now, &rule, &phase(&now, &rule))
     }
 
     pub(crate) fn offwork_tick(&mut self, ctx: &eframe::egui::Context) {
+        self.expire_offwork_today();
         if !self.settings.offwork {
             return;
         }
@@ -351,7 +459,8 @@ impl crate::app::App {
         }
         let now = chrono::Local::now();
         let minute = now.hour() * 60 + now.minute();
-        let cue = face_cue(minute, self.settings.offwork_start, self.settings.offwork_end, self.settings.lunch_start, self.settings.lunch_end);
+        let (start, end) = self.offwork_clocks();
+        let cue = face_cue(minute, start, end, self.settings.lunch_start, self.settings.lunch_end);
         let day = now.format("%Y-%m-%d").to_string();
         let shown = step_face(&mut self.offwork, cue, dt, &day);
         self.offwork.face_showing = shown.is_some();
@@ -376,7 +485,7 @@ impl crate::app::App {
             self.offwork.mood_done = false;
             self.offwork.soon_beat = -1;
         }
-        let rule = Rule::from_settings(&self.settings);
+        let rule = self.offwork_rule();
         let current = phase(&now, &rule);
         let (remain, counting) = match current {
             Phase::Counting { remain, .. } => (remain, true),
@@ -428,12 +537,13 @@ impl crate::app::App {
         let text_w = view.text_w(&chip.text, size, W::Bold);
         view.text(x - text_w / 2.0, 17.0, &chip.text, size, W::Bold, color, H::Left);
         let now = chrono::Local::now();
-        let cells = segments(&now, &Rule::from_settings(&self.settings));
+        let rule = self.offwork_rule();
+        let cells = segments(&now, &rule);
         paint_hour_bar(&view, x, width, &cells);
         if alpha < 0.05 {
             return;
         }
-        let tip = describe(&now, &Rule::from_settings(&self.settings), &current);
+        let tip = describe(&now, &rule, &current);
         let id = if interactive { "offwork-pill" } else { "offwork-preview" };
         let hit = view.hit(x - width / 2.0, 2.0, width, 26.0, id);
         let _ = crate::quota_ui::bar_tooltip(hit, tip);
@@ -453,7 +563,7 @@ impl crate::app::App {
             c.text(cx, mid + 11.0, secs, 10.0, W::Semibold, color, H::Center);
         }
         let now = chrono::Local::now();
-        let tip = describe(&now, &Rule::from_settings(&self.settings), &current);
+        let tip = describe(&now, &self.offwork_rule(), &current);
         let hit = c.hit(cx - 16.0, mid - 16.0, 32.0, 32.0, "offwork-side");
         let _ = crate::quota_ui::bar_tooltip(hit, tip);
     }
@@ -469,7 +579,7 @@ impl crate::app::App {
         let visible = !self.open && !self.side() && !self.nudge_active()
             && !self.settings.minimal;
         let now = chrono::Local::now();
-        let shown = phase(&now, &Rule::from_settings(&self.settings));
+        let shown = phase(&now, &self.offwork_rule());
         let day = now.format("%Y-%m-%d").to_string();
         let (state, caption) = step_finale(self.offwork.finale, &self.offwork.finale_day, &day, &shown, self.t, visible);
         self.offwork.finale_day = day;
@@ -1030,6 +1140,15 @@ mod tests {
         assert_eq!((state, caption), (Finale::Done, FinaleCaption::None), "被挡住直到结束就不再补黑屏");
         let (state, caption) = finale(state, &ready, 12.0, true);
         assert_eq!(caption, FinaleCaption::None);
+    }
+
+    #[test]
+    fn today_override_replaces_only_the_given_clock_and_expires_the_next_day() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let day = DayHours { date: today, start: None, end: Some(17 * 60) };
+        assert_eq!(clocks_for(9 * 60, 18 * 60, Some(&day), today), (9 * 60, 17 * 60));
+        let next = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        assert_eq!(clocks_for(9 * 60, 18 * 60, Some(&day), next), (9 * 60, 18 * 60));
     }
 
     #[test]

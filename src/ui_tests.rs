@@ -9981,6 +9981,29 @@ fn desk_pet_page_keeps_its_switch_separate_from_the_island_mascot(){
 }
 
 #[test]
+fn webhook_offwork_covers_today_without_changing_the_saved_clocks() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.offwork=true;
+    h.app.settings.offwork_weekdays=false;
+    h.app.settings.offwork_start=9*60;
+    h.app.settings.offwork_end=18*60;
+    let today=chrono::Local::now().date_naive();
+    let applied=h.app.apply_offwork(crate::webhook::OffworkCommand::Set{date:today,start:None,end:Some(17*60)}).unwrap();
+    assert_eq!((applied.start, applied.end, applied.cleared), (9*60, 17*60, false));
+    assert_eq!((h.app.settings.offwork_start, h.app.settings.offwork_end), (9*60, 18*60), "下发只覆盖今天，不改设置里的默认钟点");
+    assert_eq!(h.app.offwork_clocks(), (9*60, 17*60));
+    let saved=crate::model::Settings::load();
+    assert_eq!(saved.offwork_end, 18*60);
+    assert!(h.app.apply_offwork(crate::webhook::OffworkCommand::Set{date:today,start:Some(19*60),end:None}).is_err());
+    assert_eq!(h.app.offwork_clocks().1, 17*60, "无效下发不能清掉已经生效的今天");
+    let cleared=h.app.apply_offwork(crate::webhook::OffworkCommand::Clear).unwrap();
+    assert!(cleared.cleared);
+    assert_eq!(h.app.offwork_clocks(), (9*60, 18*60));
+    assert!(h.app.offwork_today.is_none());
+}
+
+#[test]
 fn webhook_notice_shows_the_callers_text_without_notification_preview() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();

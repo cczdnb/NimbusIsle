@@ -931,6 +931,8 @@ pub struct App {
     pub(crate) resident_power: (Option<u8>,bool),
     pub(crate) sessions: crate::agent_session::Watch,
     pub(crate) offwork: crate::offwork::Runtime,
+    /// 本机程序下发的当天上下班钟点。日期不是今天时不生效。
+    pub(crate) offwork_today: Option<crate::offwork::DayHours>,
 }
 
 impl App {
@@ -1075,6 +1077,7 @@ impl App {
             resident: Default::default(), resident_power:(None,false),
             sessions: crate::agent_session::Watch::default(),
             offwork: crate::offwork::Runtime::load(),
+            offwork_today: crate::offwork::DayHours::load(),
         }
     }
 
@@ -1963,13 +1966,15 @@ impl App {
         }
     }
 
-    pub fn desk_pet_mood(&self) -> &'static str {
-        self.sessions.rows.first().map(|row| match row.phase {
+    pub fn desk_pet_session(&self) -> (String, &'static str, String) {
+        let Some(row) = self.sessions.rows.first() else { return (String::new(), "", String::new()); };
+        let phase = match row.phase {
             crate::agent_session::Phase::Running => "run",
             crate::agent_session::Phase::NeedsYou => "ask",
             crate::agent_session::Phase::Errored => "error",
             crate::agent_session::Phase::JustFinished => "done",
-        }).unwrap_or("")
+        };
+        (row.source.name().to_string(), phase, row.step.clone())
     }
 
     pub(crate) fn session_mark_visible(&self) -> bool {

@@ -1348,6 +1348,7 @@ impl App {
         if self.settings.offwork_start.min(1439) >= self.settings.offwork_end.min(1439) {
             settings_hint(ui,"上班时间要早于下班时间，否则不画小时格子。");
         }
+        if let Some(hint)=self.offwork_today_hint(){settings_hint(ui,&hint);}
         ui.separator();
         setting_number(ui,"快下班",&mut self.settings.offwork_soon,5,120," 分钟",5.0);
         ui.separator();
@@ -1362,7 +1363,7 @@ impl App {
     pub(crate) fn desk_pet_settings(&mut self, ui: &mut egui::Ui) {
         settings_label(ui, "显示");
         settings_card(ui, |ui| {
-            setting_row(ui, "打开桌宠", "在岛外面养一只会跟着键盘和鼠标动的猫。关掉后窗口消失，下面的选择会保留。", &mut self.settings.desk_pet.enabled);
+            setting_row(ui, "打开桌宠", "在岛外面养一只会跟着键盘和鼠标动的猫或鸭子。关掉后窗口消失，下面的选择会保留。", &mut self.settings.desk_pet.enabled);
             if !self.settings.desk_pet.enabled {
                 settings_hint(ui, "关闭时不创建桌宠窗口。");
             }
@@ -1390,17 +1391,28 @@ impl App {
         });
         settings_label(ui, "外观");
         settings_card(ui, |ui| {
+            settings_control_row_right(ui, "形象", |ui| {
+                let mut species = crate::desk_pet::species_index(&self.settings.desk_pet.species);
+                let options = crate::desk_pet::SPECIES.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
+                if settings_segmented(ui, &mut species, &options, 62.0) {
+                    self.settings.desk_pet.species = crate::desk_pet::SPECIES[species].0.to_string();
+                    self.settings.desk_pet.coat = crate::desk_pet::normalize_coat_for(&self.settings.desk_pet.species, &self.settings.desk_pet.coat).to_string();
+                }
+            });
+            settings_hint(ui, "猫和鸭各用自己的花色。换过去时，对不上的颜色会换成那一只的默认花色。");
+            ui.separator();
             let mut character = crate::desk_pet::character_index(&self.settings.desk_pet.character);
             let characters = crate::desk_pet::CHARACTERS.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
             if settings_segmented(ui, &mut character, &characters, 62.0) {
                 self.settings.desk_pet.character = crate::desk_pet::CHARACTERS[character].0.to_string();
             }
-            settings_hint(ui, "角色只改体型。花色单独换毛。自定义捏脸以后再接到「我的猫」。");
+            settings_hint(ui, "角色只改体型。花色单独换毛。");
             ui.separator();
-            let mut coat = crate::desk_pet::coat_index(&self.settings.desk_pet.coat);
-            let options = crate::desk_pet::COATS.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
+            let coats = crate::desk_pet::coats_for(&self.settings.desk_pet.species);
+            let mut coat = crate::desk_pet::coat_index_for(&self.settings.desk_pet.species, &self.settings.desk_pet.coat);
+            let options = coats.iter().enumerate().map(|(index, (_, name))| (index, *name)).collect::<Vec<_>>();
             if settings_segmented(ui, &mut coat, &options, 62.0) {
-                self.settings.desk_pet.coat = crate::desk_pet::COATS[coat].0.to_string();
+                self.settings.desk_pet.coat = coats[coat].0.to_string();
             }
             ui.separator();
             let mut flat = self.settings.desk_pet.engine == "2d";
@@ -1442,16 +1454,37 @@ impl App {
             ui.separator();
             setting_row(ui, "睡觉时呼噜", "睡着以后发出声音。", &mut self.settings.desk_pet.purr_sleep);
             ui.separator();
-            setting_row(ui, "贴边偷看", "自由放置拖出屏幕后只留一条，鼠标靠近再探出来。", &mut self.settings.desk_pet.edge_peek);
+            setting_row(ui, "贴边偷看", "按住拖到屏幕左缘或右缘，松手后猫转身，只留头扒在边上。鼠标靠近头再往里探一点。", &mut self.settings.desk_pet.edge_peek);
             ui.separator();
             setting_row(ui, "锁定点击穿透", "整窗不接收鼠标，点击落到下面的窗口。按住 Alt 可以临时拖动或摸。", &mut self.settings.desk_pet.click_through);
             if self.settings.desk_pet.click_through {
                 settings_hint(ui, "按住 Alt 可以临时拖动或摸猫。");
             }
-        });
-        settings_label(ui, "我的猫");
-        settings_card(ui, |ui| {
-            ui.label("现在先换上面的角色和花色。照片取色、色码和按五官捏脸以后再放这里。");
+            ui.separator();
+            let paused = crate::desk_pet::paused();
+            if ui.button(if paused { "恢复桌宠" } else { "暂停监听并隐藏" }).clicked() {
+                crate::desk_pet::set_paused(!paused);
+            }
+            settings_hint(ui, "暂停后不再读取键盘和鼠标，猫先藏起来。屏幕边缘留一条「桌宠已暂停」，点一下就回来。这个开关不记住，重启后猫会自己出现。");
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("暂停快捷键");
+                let edit = ui.add(egui::TextEdit::singleline(&mut self.settings.desk_pet.pause_hotkey).desired_width(160.0));
+                if edit.changed() { self.settings.desk_pet.pause_hotkey = self.settings.desk_pet.pause_hotkey.trim().to_string(); }
+                if crate::hotkeys::pause_failed() { ui.colored_label(egui::Color32::from_rgb(220, 120, 80), "未生效"); }
+            });
+            settings_hint(ui, "出厂是空的。写成 Ctrl+Alt+P 这样的组合。被别的软件占用时，只这一条不生效。");
+            ui.separator();
+            let elevated = crate::desk_pet::self_elevated();
+            if ui.add_enabled(!elevated, egui::Button::new("以管理员身份重新打开")).clicked() {
+                self.settings.save();
+                crate::desk_pet::request_admin_restart();
+            }
+            settings_hint(ui, if elevated {
+                "当前已经是管理员。截图、远程桌面和系统浮层挡住猫时，猫会自己让到后面。进游戏后大约 30 帧并戴上耳机；CAD 只降帧。"
+            } else {
+                "点下去会弹出系统授权。授权完成后云屿重新打开。无畏契约、三角洲和英雄联盟不走提权，请先暂停桌宠。截图和远程桌面时猫会自己让开。进游戏后大约 30 帧并戴上耳机；CAD 只降帧。"
+            });
         });
     }
 

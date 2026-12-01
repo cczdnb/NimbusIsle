@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub const COUNT: usize = 6;
+pub const PAUSE_ID: i32 = 0x4E70;
 pub const LABELS: [&str; COUNT] = ["播放 / 暂停", "上一首", "下一首", "快退 5 秒", "快进 5 秒", "唤出或隐藏"];
 const ID_BASE: i32 = 0x4E60;
 
@@ -9,7 +10,9 @@ static PRESSED: AtomicU32 = AtomicU32::new(0);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SHOW: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicU32 = AtomicU32::new(0);
+static PAUSE_FAILED: AtomicBool = AtomicBool::new(false);
 static APPLIED: std::sync::Mutex<Option<(isize, [String; COUNT])>> = std::sync::Mutex::new(None);
+static PAUSE_APPLIED: std::sync::Mutex<Option<(isize, String)>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -67,6 +70,8 @@ pub fn take_show() -> bool { SHOW.swap(false, Ordering::Relaxed) }
 pub fn failed(index: usize) -> bool {
     index < COUNT && FAILED.load(Ordering::Relaxed) & (1 << index) != 0
 }
+
+pub fn pause_failed() -> bool { PAUSE_FAILED.load(Ordering::Relaxed) }
 
 /// 把「Ctrl+Alt+P」解析成 (修饰键, 虚拟键)。空字符串表示不绑定。
 pub fn parse(chord: &str) -> Result<Option<(u32, u32)>, ()> {
@@ -129,6 +134,40 @@ pub fn install(chords: &[String; COUNT], mut register: impl FnMut(i32, u32, u32)
     }
     FAILED.store(bits, Ordering::Relaxed);
     failed
+}
+
+/// 注册桌宠暂停这一条。返回真表示组合键写了但没注册上。
+pub fn install_pause(hwnd: isize, chord: &str, mut register: impl FnMut(i32, u32, u32) -> bool) -> bool {
+    let chord = chord.trim();
+    if let Ok(mut applied) = PAUSE_APPLIED.lock() {
+        if applied.as_ref().is_some_and(|(window, saved)| *window == hwnd && saved == chord) {
+            return PAUSE_FAILED.load(Ordering::Relaxed);
+        }
+        *applied = Some((hwnd, chord.to_string()));
+    }
+    let _ = register(-PAUSE_ID, 0, 0);
+    let failed = match parse(chord) {
+        Ok(None) => false,
+        Ok(Some((mods, vk))) => !register(PAUSE_ID, mods | 0x4000, vk),
+        Err(()) => true,
+    };
+    PAUSE_FAILED.store(failed, Ordering::Relaxed);
+    failed
+}
+
+#[cfg(windows)]
+pub fn install_pause_native(hwnd: isize, chord: &str) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey};
+    install_pause(hwnd, chord, |id, mods, vk| {
+        let window = HWND(hwnd as *mut _);
+        if id < 0 {
+            let _ = unsafe { UnregisterHotKey(window, -id) };
+            true
+        } else {
+            unsafe { RegisterHotKey(window, id, HOT_KEY_MODIFIERS(mods), vk) }.is_ok()
+        }
+    })
 }
 
 #[cfg(windows)]

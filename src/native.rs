@@ -238,7 +238,11 @@ unsafe extern "system" fn subclass(
         return LRESULT(MA_NOACTIVATE as isize);
     }
     if msg == WM_HOTKEY {
-        crate::hotkeys::press(wp.0 as u32);
+        if wp.0 as i32 == crate::hotkeys::PAUSE_ID {
+            crate::desk_pet::toggle_paused();
+        } else {
+            crate::hotkeys::press(wp.0 as u32);
+        }
         return LRESULT(0);
     }
     if msg == WM_NCHITTEST {

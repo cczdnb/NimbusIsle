@@ -30,38 +30,40 @@ const deskMat = flat('#e9ebb6'), deskEdge = flat('#1c1d1a');
 const desk = new THREE.Mesh(new THREE.BoxGeometry(40, 0.4, 7), deskMat); desk.position.set(0, -0.2, 1.2); scene.add(desk); desk.visible = false;
 const horizon = new THREE.Mesh(new THREE.BoxGeometry(40, 0.05, 0.05), deskEdge); horizon.position.set(0, 0.0, -2.3); scene.add(horizon); horizon.visible = false;
 
-const ROWS = [
-  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫']],
-  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\']],
-  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎']],
-  [['ShiftLeft',2.25,'⇧'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧']],
-  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',7.5,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ControlRight',1.25,'⌃']]
-];
-const KB = { unit: 0.18, z0: 0.92, x0: 0 }, KEY_TOP = 0.2;
-const DESK_DX = 0.2825;                                  // keyboard + mouse together are centred on the cat
+const KB = { z0: 1.08 }, KEY_TOP = 0.11;
 const roundedSlab = (w, d, r, hgt) => { const sh = new THREE.Shape(), x = w / 2, y = d / 2; sh.moveTo(-x + r, -y); sh.lineTo(x - r, -y); sh.quadraticCurveTo(x, -y, x, -y + r); sh.lineTo(x, y - r); sh.quadraticCurveTo(x, y, x - r, y); sh.lineTo(-x + r, y); sh.quadraticCurveTo(-x, y, -x, y - r); sh.lineTo(-x, -y + r); sh.quadraticCurveTo(-x, -y, -x + r, -y);
   const g = new THREE.ExtrudeGeometry(sh, { depth: hgt, bevelEnabled: false, curveSegments: 6 }); g.rotateX(-Math.PI / 2); return g; };
-const KEYCAP = { plain: new THREE.Color('#fbfbf3'), mod: new THREE.Color('#e3dfce'), accent: new THREE.Color('#f2b25c') };
-const capColor = new THREE.Color('#fbfbf3'), hitColor = new THREE.Color('#b9d36b');
+const KEY_TOPS = { plain: '#f8f8f5', mod: '#efefeb', orange: '#f4a524' };
+const KEY_SIDES = { plain: '#d0d2cc', mod: '#c7c9c3', orange: '#c27a10' };
+const hitColor = new THREE.Color('#d2f244');
+const keyTone = spec => (spec.accent === 'orange' || spec.accent === 'accent') ? 'orange' : spec.accent === 'mod' ? 'mod' : 'plain';
 
-const baseColorFor = (code, w, accent) => {
-  if (accent === 'accent') return KEYCAP.accent;
-  if (accent === 'mod') return KEYCAP.mod;
-  if (accent === 'plain') return KEYCAP.plain;
-  return (code === 'Enter' || code === 'Backquote') ? KEYCAP.accent : ((w > 1 && code !== 'Space') || /^(Alt|Meta|Control)/.test(code)) ? KEYCAP.mod : KEYCAP.plain;
-};
-const specsFromRows = rows => {
-  const out = [];
-  rows.forEach((row, r) => { let x = 0; row.forEach(([code, w, label]) => {
-    out.push({ code, label, uStart: x, rowY: r, rowSpan: 1, uWidth: w });
-    x += w;
-  }); });
-  return out;
-};
 const K = (code, label, uStart, rowY, uWidth = 1, extra = {}) => ({ code, label, uStart, rowY, uWidth, ...extra });
+const KEYS_65 = [
+  K('Escape', 'Esc', 0, 0, 1, { accent: 'mod' }),
+  K('Digit1', '1', 1, 0), K('Digit2', '2', 2, 0), K('Digit3', '3', 3, 0), K('Digit4', '4', 4, 0), K('Digit5', '5', 5, 0),
+  K('Digit6', '6', 6, 0), K('Digit7', '7', 7, 0), K('Digit8', '8', 8, 0), K('Digit9', '9', 9, 0), K('Digit0', '0', 10, 0),
+  K('Minus', '-', 11, 0), K('Equal', '=', 12, 0), K('Backspace', '⌫', 13, 0, 2, { accent: 'mod' }),
+  K('Tab', '⇥', 0, 1, 1.5, { accent: 'mod' }),
+  K('KeyQ', 'Q', 1.5, 1), K('KeyW', 'W', 2.5, 1, 1, { accent: 'orange' }), K('KeyE', 'E', 3.5, 1), K('KeyR', 'R', 4.5, 1), K('KeyT', 'T', 5.5, 1),
+  K('KeyY', 'Y', 6.5, 1), K('KeyU', 'U', 7.5, 1), K('KeyI', 'I', 8.5, 1), K('KeyO', 'O', 9.5, 1), K('KeyP', 'P', 10.5, 1),
+  K('BracketLeft', '[', 11.5, 1), K('BracketRight', ']', 12.5, 1), K('Backslash', '\\', 13.5, 1, 1.5, { accent: 'mod' }),
+  K('CapsLock', '⇪', 0, 2, 1.75, { accent: 'mod' }),
+  K('KeyA', 'A', 1.75, 2, 1, { accent: 'orange' }), K('KeyS', 'S', 2.75, 2, 1, { accent: 'orange' }), K('KeyD', 'D', 3.75, 2, 1, { accent: 'orange' }),
+  K('KeyF', 'F', 4.75, 2), K('KeyG', 'G', 5.75, 2), K('KeyH', 'H', 6.75, 2), K('KeyJ', 'J', 7.75, 2), K('KeyK', 'K', 8.75, 2), K('KeyL', 'L', 9.75, 2),
+  K('Semicolon', ';', 10.75, 2), K('Quote', "'", 11.75, 2), K('Enter', '↵', 12.75, 2, 2.25, { accent: 'orange' }),
+  K('ShiftLeft', '⇧', 0, 3, 2.25, { accent: 'mod' }),
+  K('KeyZ', 'Z', 2.25, 3), K('KeyX', 'X', 3.25, 3), K('KeyC', 'C', 4.25, 3), K('KeyV', 'V', 5.25, 3), K('KeyB', 'B', 6.25, 3),
+  K('KeyN', 'N', 7.25, 3), K('KeyM', 'M', 8.25, 3), K('Comma', ',', 9.25, 3), K('Period', '.', 10.25, 3), K('Slash', '/', 11.25, 3),
+  K('ShiftRight', '⇧', 12.25, 3, 2.75, { accent: 'mod' }),
+  K('ControlLeft', 'Ctrl', 0, 4, 1.25, { accent: 'mod' }), K('MetaLeft', 'Win', 1.25, 4, 1.25, { accent: 'mod' }), K('AltLeft', 'Alt', 2.5, 4, 1.25, { accent: 'mod' }),
+  K('Space', '␣', 3.75, 4, 6.25), K('AltRight', 'Alt', 10, 4, 1, { accent: 'mod' }),
+  K('ArrowLeft', '←', 11, 4, 1, { accent: 'mod' }), K('ArrowDown', '↓', 12, 4, 1, { accent: 'mod' }), K('ArrowUp', '↑', 13, 4, 1, { accent: 'mod' }), K('ArrowRight', '→', 14, 4, 1, { accent: 'mod' }),
+];
+const F_ON_65 = { F1: 'Digit1', F2: 'Digit2', F3: 'Digit3', F4: 'Digit4', F5: 'Digit5', F6: 'Digit6', F7: 'Digit7', F8: 'Digit8', F9: 'Digit9', F10: 'Digit0', F11: 'Minus', F12: 'Equal', Backquote: 'Escape', Delete: 'Backspace' };
 const NAV_X = 15.35, NUM_X = 18.7;
 const KEYS_104 = [
-  K('Escape', 'Esc', 0, 0, 1, { accent: 'accent' }),
+  K('Escape', 'Esc', 0, 0, 1, { accent: 'mod' }),
   K('F1', 'F1', 2, 0), K('F2', 'F2', 3, 0), K('F3', 'F3', 4, 0), K('F4', 'F4', 5, 0),
   K('F5', 'F5', 6.5, 0), K('F6', 'F6', 7.5, 0), K('F7', 'F7', 8.5, 0), K('F8', 'F8', 9.5, 0),
   K('F9', 'F9', 11, 0), K('F10', 'F10', 12, 0), K('F11', 'F11', 13, 0), K('F12', 'F12', 14, 0),
@@ -88,7 +90,7 @@ const KEYS_104 = [
   K('NumpadSubtract', '-', NUM_X + 3, 1.25, 1, { accent: 'mod' }),
 
   K('Tab', '⇥', 0, 2.25, 1.5),
-  K('KeyQ', 'Q', 1.5, 2.25), K('KeyW', 'W', 2.5, 2.25), K('KeyE', 'E', 3.5, 2.25),
+  K('KeyQ', 'Q', 1.5, 2.25), K('KeyW', 'W', 2.5, 2.25, 1, { accent: 'orange' }), K('KeyE', 'E', 3.5, 2.25),
   K('KeyR', 'R', 4.5, 2.25), K('KeyT', 'T', 5.5, 2.25), K('KeyY', 'Y', 6.5, 2.25),
   K('KeyU', 'U', 7.5, 2.25), K('KeyI', 'I', 8.5, 2.25), K('KeyO', 'O', 9.5, 2.25),
   K('KeyP', 'P', 10.5, 2.25), K('BracketLeft', '[', 11.5, 2.25), K('BracketRight', ']', 12.5, 2.25),
@@ -100,7 +102,7 @@ const KEYS_104 = [
   K('NumpadAdd', '+', NUM_X + 3, 2.25, 1, { accent: 'mod', rowSpan: 2 }),
 
   K('CapsLock', '⇪', 0, 3.25, 1.75),
-  K('KeyA', 'A', 1.75, 3.25), K('KeyS', 'S', 2.75, 3.25), K('KeyD', 'D', 3.75, 3.25),
+  K('KeyA', 'A', 1.75, 3.25, 1, { accent: 'orange' }), K('KeyS', 'S', 2.75, 3.25, 1, { accent: 'orange' }), K('KeyD', 'D', 3.75, 3.25, 1, { accent: 'orange' }),
   K('KeyF', 'F', 4.75, 3.25), K('KeyG', 'G', 5.75, 3.25), K('KeyH', 'H', 6.75, 3.25),
   K('KeyJ', 'J', 7.75, 3.25), K('KeyK', 'K', 8.75, 3.25), K('KeyL', 'L', 9.75, 3.25),
   K('Semicolon', ';', 10.75, 3.25), K('Quote', "'", 11.75, 3.25),
@@ -114,7 +116,7 @@ const KEYS_104 = [
   K('Slash', '/', 11.25, 4.25), K('ShiftRight', '⇧', 12.25, 4.25, 2.75),
   K('ArrowUp', '↑', NAV_X + 1, 4.25, 1, { accent: 'mod' }),
   K('Numpad1', '1', NUM_X, 4.25), K('Numpad2', '2', NUM_X + 1, 4.25), K('Numpad3', '3', NUM_X + 2, 4.25),
-  K('NumpadEnter', '↵', NUM_X + 3, 4.25, 1, { accent: 'accent', rowSpan: 2 }),
+  K('NumpadEnter', '↵', NUM_X + 3, 4.25, 1, { accent: 'mod', rowSpan: 2 }),
 
   K('ControlLeft', 'Ctrl', 0, 5.25, 1.25),
   K('MetaLeft', 'Win', 1.25, 5.25, 1.25),
@@ -132,48 +134,94 @@ const KEYS_104 = [
 ];
 
 const LAYOUTS = {};
+const keyWorld = new THREE.Vector3();
+function inkMaterial(text, orange) {
+  const canvas = document.createElement('canvas'); canvas.width = 128; canvas.height = 64;
+  const g = canvas.getContext('2d');
+  g.clearRect(0, 0, 128, 64);
+  g.fillStyle = orange ? '#ffffff' : '#2c2f36';
+  g.font = '700 ' + (text.length > 2 ? 28 : text.length > 1 ? 36 : 48) + 'px "Segoe UI", sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 34);
+  const tex = new THREE.CanvasTexture(canvas);
+  return new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+}
 function buildLayout(id, totalUnits, totalRows, specs) {
-  const group = new THREE.Group(); scene.add(group);
-  const baseCenterX = DESK_DX + (7.5 - totalUnits / 2) * KB.unit;
-  const baseZ = KB.z0 + totalRows / 2 * KB.unit;
-  const base = new THREE.Mesh(roundedSlab(totalUnits * KB.unit + 0.2, totalRows * KB.unit + 0.2, 0.11, 0.1), flat('#22231f'));
-  base.position.set(baseCenterX, 0, baseZ); group.add(base);
+  const U = id === '108' ? 0.122 : 0.150;
+  const capH = id === '108' ? 0.048 : 0.056;
+  const boardH = 0.112;
+  const width = totalUnits * U + 0.14, depth = totalRows * U + 0.14;
+  const group = new THREE.Group();
+  group.position.set(0.24, 0.015, 1.22);
+  group.rotation.set(0.06, -0.042, 0);
+  scene.add(group);
+  const bezel = new THREE.Mesh(roundedSlab(width - 0.014, depth - 0.014, 0.06, 0.014), flat('#2c2f38'));
+  bezel.position.y = boardH - 0.008;
+  const plate = new THREE.Mesh(roundedSlab(width - 0.062, depth - 0.062, 0.044, 0.008), flat('#181a20'));
+  plate.position.y = boardH + 0.004;
+  group.add(new THREE.Mesh(roundedSlab(width, depth, 0.068, boardH), flat('#202229')), bezel, plate);
+  const restY = boardH + 0.008;
+  const sideLen = 0.5 * Math.SQRT2;
   const keyMap = new Map();
   for (const spec of specs) {
     const span = spec.rowSpan || 1;
-    const wx = DESK_DX + (7.5 - (spec.uStart + spec.uWidth / 2)) * KB.unit;
-    const wz = KB.z0 + (totalRows - (spec.rowY + span / 2)) * KB.unit;
-    const baseColor = baseColorFor(spec.code, spec.uWidth, spec.accent);
-    const mesh = new THREE.Mesh(roundedSlab(spec.uWidth * KB.unit - 0.03, span * KB.unit - 0.03, 0.035, 0.09), flat('#fbfbf3'));
-    mesh.geometry.translate(0, -0.045, 0);
-    mesh.position.set(wx, 0.145, wz); group.add(mesh);
-    keyMap.set(spec.code, { code: spec.code, label: spec.label, mesh, base: baseColor, ox: wx - baseCenterX, x: wx, z: wz, down: false, glow: 0 });
+    const uCenter = spec.uStart + spec.uWidth / 2;
+    const rCenter = spec.rowY + span / 2;
+    const lx = (totalUnits / 2 - uCenter) * U;
+    const lz = (totalRows / 2 - rCenter) * U;
+    const kw = Math.max(0.05, spec.uWidth * U * 0.87);
+    const kd = Math.max(0.05, span * U * 0.87);
+    const sideGeo = new THREE.CylinderGeometry(0.40, 0.50, 1, 4);
+    sideGeo.rotateY(Math.PI / 4);
+    sideGeo.scale(kw / sideLen, capH, kd / sideLen);
+    sideGeo.translate(0, capH / 2, 0);
+    const tone = keyTone(spec);
+    const sideBase = new THREE.Color(KEY_SIDES[tone]);
+    const topBase = new THREE.Color(KEY_TOPS[tone]);
+    const side = new THREE.Mesh(sideGeo, new THREE.MeshBasicMaterial({ color: sideBase }));
+    const top = new THREE.Mesh(new THREE.PlaneGeometry(kw * 0.78, kd * 0.72), new THREE.MeshBasicMaterial({ color: topBase }));
+    top.rotation.x = -Math.PI / 2; top.rotation.z = Math.PI; top.position.y = capH + 0.001;
+    const mesh = new THREE.Group(); mesh.add(side, top);
+    if (spec.label && spec.label !== '␣') {
+      const ink = new THREE.Mesh(new THREE.PlaneGeometry(kw * 0.7, kd * 0.48), inkMaterial(spec.label, tone === 'orange'));
+      ink.rotation.x = -Math.PI / 2; ink.rotation.z = Math.PI; ink.position.y = capH + 0.003;
+      mesh.add(ink);
+    }
+    mesh.position.set(lx, restY, lz); group.add(mesh);
+    keyMap.set(spec.code, { code: spec.code, label: spec.label, mesh, side, top, sideBase, topBase, localX: lx, x: lx, z: lz, restY, down: false, glow: 0 });
   }
-  const mouseX = baseCenterX - totalUnits / 2 * KB.unit - 0.445;
-  const layout = { id, totalUnits, totalRows, group, base, baseCenterX, keys: keyMap, mouseX, mouseZ: 1.08, mouseAt: V(mouseX, 0, 1.08) };
+  const mouseX = 0.24 - width / 2 - 0.78;
+  const layout = { id, group, keys: keyMap, boardX: 0.24, mouseX, mouseZ: 1.48, mouseAt: V(mouseX, 0.02, 1.48) };
   LAYOUTS[id] = layout;
   return layout;
 }
-buildLayout('65', 15, 5, specsFromRows(ROWS));
+function rememberKeys(layout) {
+  layout.group.updateWorldMatrix(true, true);
+  layout.keys.forEach(k => { k.mesh.getWorldPosition(keyWorld); k.x = keyWorld.x; k.z = keyWorld.z; });
+}
+buildLayout('65', 15, 5, KEYS_65);
 buildLayout('108', 22.7, 6.25, KEYS_104);
 let activeLayout = LAYOUTS['65'];
 let board = activeLayout.group;
 let keys = activeLayout.keys;
 let MOUSE_AT = activeLayout.mouseAt.clone();
-let showKeyboard = true;
+let showKeyboard = true, showMouse = true;
 LAYOUTS['108'].group.visible = false;
+rememberKeys(LAYOUTS['65']); rememberKeys(LAYOUTS['108']);
 const mouseGroup = new THREE.Group(); mouseGroup.position.copy(MOUSE_AT); scene.add(mouseGroup);
-// Which paw works the mouse, and which way the desk set is laid out. The picture mirrors its owner: a mouse in the owner's right
-// hand sits on the left of the picture. For a left-handed mouse the keyboard and mouse swap sides, still centred on the cat together.
 let MOUSE_PAW = 'L', DESK_DIR = 1;
-function setHanded(leftMouse) {
-  DESK_DIR = leftMouse ? -1 : 1; MOUSE_PAW = leftMouse ? 'R' : 'L';
+function placeDesk() {
   for (const layout of Object.values(LAYOUTS)) {
-    layout.base.position.x = layout.baseCenterX * DESK_DIR;
-    layout.keys.forEach(k => { k.x = layout.baseCenterX * DESK_DIR + k.ox; k.mesh.position.x = k.x; });
+    layout.group.position.x = layout.boardX * DESK_DIR;
+    layout.keys.forEach(k => { k.mesh.position.x = k.localX * DESK_DIR; });
     layout.mouseAt.x = layout.mouseX * DESK_DIR;
+    rememberKeys(layout);
   }
   MOUSE_AT.copy(activeLayout.mouseAt);
+  mouseShape.scale.x = DESK_DIR;
+}
+function setHanded(leftMouse) {
+  DESK_DIR = leftMouse ? -1 : 1; MOUSE_PAW = leftMouse ? 'R' : 'L';
+  placeDesk();
 }
 function applyLayout(id) {
   const next = (id === '108' || id === '104') ? LAYOUTS['108'] : LAYOUTS['65'];
@@ -182,41 +230,93 @@ function applyLayout(id) {
   shownKeys = new Set(); downAt.clear();
   for (const layout of Object.values(LAYOUTS)) {
     layout.group.visible = layout === next && showKeyboard;
-    layout.keys.forEach(k => { k.down = false; k.glow = 0; k.mesh.position.y = 0.145; k.mesh.material.color.copy(k.base); });
+    layout.keys.forEach(k => { k.down = false; k.glow = 0; k.mesh.position.y = k.restY; k.side.material.color.copy(k.sideBase); k.top.material.color.copy(k.topBase); });
   }
   activeLayout = next;
   board = next.group;
   keys = next.keys;
   MOUSE_AT.copy(next.mouseAt);
-  mouseGroup.position.set(MOUSE_AT.x, 0, MOUSE_AT.z);
+  mouseGroup.position.set(MOUSE_AT.x, MOUSE_AT.y, MOUSE_AT.z);
   S.wigX = 0; S.wigZ = 0; S.lastMouse = -1e9;
 }
 // Touch-typing hands: these keys belong to the left hand, everything else to the right. The keyboard faces the cat, so the
 // owner's left hand is the paw on the right of the picture.
 const LEFT_HAND = new Set(['Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'Backquote', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'CapsLock', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'ShiftLeft', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'ControlLeft', 'AltLeft', 'MetaLeft']);
 const pawFor = code => LEFT_HAND.has(code) ? 'R' : 'L';
-function halfDisc(color) {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, 0);
-  shape.absarc(0, 0, 0.26, 0, Math.PI, false);
-  const geo = new THREE.ShapeGeometry(shape, 20);
-  geo.rotateX(-Math.PI / 2);
-  return new THREE.Mesh(geo, flat(color));
-}
-const mouseLeft = halfDisc('#f4f7f1'); mouseLeft.position.y = 0.08; mouseGroup.add(mouseLeft);
-const mouseRight = halfDisc('#f7f4f1'); mouseRight.rotation.y = Math.PI; mouseRight.position.y = 0.08; mouseGroup.add(mouseRight);
-const mouseRim = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.29, 28), flat('#1c1d1a')); mouseRim.rotation.x = -Math.PI / 2; mouseRim.position.y = 0.07; mouseGroup.add(mouseRim);
-const mouseWheel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.02, 0.1), flat('#f2b25c')); mouseWheel.position.set(0, 0.1, 0.02); mouseGroup.add(mouseWheel);
-function letterSprite(text) {
+const mouseShape = new THREE.Group(); mouseShape.rotation.y = -0.08; mouseGroup.add(mouseShape);
+const MW = 0.30, ML = 0.40;
+const oval = (w, d, h, color) => {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, h, 28), flat(color));
+  mesh.scale.set(w, 1, d);
+  return mesh;
+};
+mouseShape.add(oval(MW * 2.08, ML * 2.08, 0.028, '#2b2d34'));
+const body = oval(MW * 1.92, ML * 1.92, 0.04, '#f4f4f0'); body.position.y = 0.012; mouseShape.add(body);
+const mouseLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.012, 24, 1, false, -Math.PI / 2, Math.PI), new THREE.MeshBasicMaterial({ color: '#d4f044', transparent: true, opacity: 0, depthWrite: false }));
+mouseLeft.scale.set(MW * 1.7, 1, ML * 0.85); mouseLeft.position.set(0, 0.036, ML * 0.42);
+const mouseRight = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.012, 24, 1, false, Math.PI / 2, Math.PI), new THREE.MeshBasicMaterial({ color: '#ff7b3b', transparent: true, opacity: 0, depthWrite: false }));
+mouseRight.scale.set(MW * 1.7, 1, ML * 0.85); mouseRight.position.set(0, 0.036, ML * 0.42);
+mouseShape.add(mouseLeft, mouseRight);
+const seamH = new THREE.Mesh(new THREE.BoxGeometry(MW * 1.85, 0.014, 0.012), flat('#2b2d34'));
+seamH.position.set(0, 0.04, ML * 0.02);
+const seamV = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.014, ML * 0.82), flat('#2b2d34'));
+seamV.position.set(0, 0.042, ML * 0.42);
+mouseShape.add(seamH, seamV);
+const wheelSlot = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.012, 0.09), flat('#2d2f36'));
+wheelSlot.position.set(0, 0.04, ML * 0.46);
+const mouseWheel = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), flat('#6b6f78'));
+mouseWheel.scale.set(0.018, 0.014, 0.04); mouseWheel.position.set(0, 0.05, ML * 0.46);
+mouseShape.add(wheelSlot, mouseWheel);
+function mouseLetter(text, x) {
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
-  const g = canvas.getContext('2d'); g.fillStyle = '#1c1d1a'; g.font = '700 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 32, 34);
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthTest: false }));
-  sprite.scale.set(0.12, 0.12, 0.12); sprite.position.y = 0.12; return sprite;
+  const g = canvas.getContext('2d'); g.clearRect(0, 0, 64, 64);
+  g.fillStyle = 'rgba(72,76,86,0.9)'; g.font = '800 42px "Segoe UI", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 32, 34);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.07), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }));
+  mesh.rotation.x = -Math.PI / 2; mesh.rotation.z = Math.PI;
+  mesh.position.set(x, 0.052, ML * 0.55);
+  mouseShape.add(mesh);
+  return mesh;
 }
-const markL = letterSprite('L'); markL.position.x = -0.1; mouseGroup.add(markL);
-const markR = letterSprite('R'); markR.position.x = 0.1; mouseGroup.add(markR);
-const BTN = { left: new THREE.Color('#7dbe6a'), leftIdle: new THREE.Color('#f4f7f1'), right: new THREE.Color('#e07a62'), rightIdle: new THREE.Color('#f7f4f1'), mid: new THREE.Color('#ffd27a'), midIdle: new THREE.Color('#f2b25c') };
+const markL = mouseLetter('L', 0.09);
+const markR = mouseLetter('R', -0.09);
+mouseGroup.traverse(o => { o.frustumCulled = false; });
+const BTN = { left: new THREE.Color('#d4f044'), leftIdle: new THREE.Color('#fafaf7'), right: new THREE.Color('#ff7b3b'), rightIdle: new THREE.Color('#fafaf7'), mid: new THREE.Color('#92ba12'), midIdle: new THREE.Color('#6b6f78') };
 let viewer = false, viewerSpin = 0, veil = false, agentMood = '';
+let peekEdge = 'none', peekPreview = 'none', peekShown = 'left', peekHoverWanted = false, peekAmt = 0, peekVel = 0, peekHover = 0, peekHoverVel = 0;
+const peekMat = new THREE.Matrix4();
+function springTo(value, vel, goal, dt) {
+  const acc = (goal - value) * 48 - vel * 14;
+  vel += acc * dt; value += vel * dt;
+  return [value, vel];
+}
+function frustumEdgeX(targetNdcX, worldY, worldZ) {
+  camera.updateMatrixWorld();
+  peekMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const e = peekMat.elements;
+  const denom = e[0] - targetNdcX * e[3];
+  if (Math.abs(denom) < 1e-6) return 0;
+  return ((targetNdcX * e[7] - e[4]) * worldY + (targetNdcX * e[11] - e[8]) * worldZ + (targetNdcX * e[15] - e[12])) / denom;
+}
+function placePeekCat() {
+  hindFeet.forEach(g => { g.visible = peekP < 0.3; });
+  tail.visible = peekP < 0.55;
+  if (peekP < 0.004) {
+    cat.rotation.z = 0;
+    cat.position.set(0, 0, 0.08);
+    return 0;
+  }
+  const sign = peekShown === 'left' ? -1 : 1;
+  cat.rotation.z = sign * 1.28 * peekP;
+  cat.position.set(0, 0, 0.08);
+  cat.updateMatrixWorld(true);
+  head.getWorldPosition(keyWorld);
+  const border = frustumEdgeX(sign, keyWorld.y, keyWorld.z);
+  if (Number.isFinite(border) && Number.isFinite(keyWorld.x)) {
+    cat.position.x += border - sign * (0.62 + peekHover * 0.15) - keyWorld.x;
+  }
+  cat.updateMatrixWorld(true);
+  return sign;
+}
 
 /* ---------- the cat: one flowing body, an oval head, oval-ended legs, and a tail that grows out of the hip ---------- */
 const cat = new THREE.Group(); cat.position.set(0, 0, 0.08); scene.add(cat);
@@ -258,6 +358,15 @@ const HEAD_R = [0.86, 0.66, 0.7];
 upper.matrixAutoUpdate = false;                              // the chest leans by shearing, so its base never leaves the desk
 const headFix = new THREE.Group(); headFix.matrixAutoUpdate = false; upper.add(headFix);   // undoes the shear so the head keeps its shape
 const head = new THREE.Group(); head.position.set(0, 2.3, 0.1); headFix.add(head);
+const phones = new THREE.Group();
+const phoneMat = new THREE.MeshBasicMaterial({ color: '#2c3036' });
+const band = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.045, 6, 16, Math.PI), phoneMat);
+band.rotation.z = Math.PI; band.position.y = 0.42;
+const cupGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.08, 10);
+const cupL = new THREE.Mesh(cupGeo, phoneMat); cupL.rotation.z = Math.PI / 2; cupL.position.set(-0.5, 0.08, 0);
+const cupR = cupL.clone(); cupR.position.x = 0.5;
+phones.add(band, cupL, cupR); phones.visible = false; head.add(phones);
+let wearPhones = false, ecoDraw = false, lastDraw = 0;
 const TEX = 256, mkTex = () => { const c = document.createElement('canvas'); c.width = c.height = TEX; return { g: c.getContext('2d'), t: new THREE.CanvasTexture(c) }; };
 const bodyTex = mkTex(), headTex = mkTex(); M.body.map = bodyTex.t; M.head = new THREE.MeshBasicMaterial({ map: headTex.t }); M.tail = flat('#101010');
 // u runs round the cat (0.25 = facing the viewer, 0.75 = the back), v runs bottom to top
@@ -481,16 +590,21 @@ function strike(side, x, z, t, key) {
   p.from.copy(p.pos); p.to.set(x, KEY_TOP + 0.09, z); p.tapAt = p.mode === 'up' ? t - RISE : t; p.landed = false; p.pending = key || null; p.mode = 'key';
   S.lastKey = t; lastStrikeAt = t; S.rate = Math.min(12, S.rate + 1); S.lastSide = side;
 }
+function shownKey(code) {
+  if (keys.has(code)) return keys.get(code);
+  if (activeLayout.id === '65' && F_ON_65[code]) return keys.get(F_ON_65[code]);
+  return null;
+}
 function keyDown(code, t = performance.now()) {
   if (S.down.has(code)) return; wake(t);
-  const k = keys.get(code); let side, x, z;
+  const k = shownKey(code); let side, x, z;
   side = code === 'Space' && t - S.lastMouse < 1600 ? (MOUSE_PAW === 'L' ? 'R' : 'L') : pawFor(code);
   if (k) { x = k.x; z = k.z; if (code === 'Space') x += (side === 'L' ? -1 : 1) * 0.3; } else { x = (side === 'L' ? -1 : 1) * 0.8; z = KB.z0 + 0.55; }
   S.down.set(code, side); strike(side, x, z, t, k); paws[side].held = 1;
 }
 function keyUp(code) {
   const side = S.down.get(code); if (!side) return; S.down.delete(code);
-  const k = keys.get(code); if (k) k.down = false;
+  const k = shownKey(code); if (k) k.down = false;
   if (![...S.down.values()].includes(side)) paws[side].held = 0;
   const c = S.chips.find(c => c.code === code && !c.gone); if (c) c.gone = performance.now();
 }
@@ -543,8 +657,18 @@ function runDemo(t) {
 /* ---------- frame ---------- */
 const shoulderW = V(0, 0, 0), proj = V(0, 0, 0), tmpGoal = V(0, 0, 0);
 function frame() {
-  const t = performance.now(), realDt = Math.min(1, (t - S.last) / 1000), dt = Math.min(0.05, realDt); S.last = t;
+  const t = performance.now();
+  if (ecoDraw && t - lastDraw < 33) { raf = requestAnimationFrame(frame); return; }
+  lastDraw = t;
+  const realDt = Math.min(1, (t - S.last) / 1000), dt = Math.min(0.05, realDt); S.last = t;
   const ease = k => 1 - Math.exp(-dt * k);
+  const peekVisual = peekPreview !== 'none' ? peekPreview : peekEdge;
+  if (peekVisual === 'left' || peekVisual === 'right') peekShown = peekVisual;
+  const peekGoal = peekPreview !== 'none' ? 0.9 : (peekEdge !== 'none' ? 1 : 0);
+  [peekAmt, peekVel] = springTo(peekAmt, peekVel, peekGoal, dt);
+  const hoverGoal = peekGoal > 0 && (peekHoverWanted || peekPreview !== 'none') ? 1 : 0;
+  [peekHover, peekHoverVel] = springTo(peekHover, peekHoverVel, hoverGoal, dt);
+  const peekP = clamp(peekAmt, 0, 1);
   runDemo(t);
   if (!S.sleepAt && !demo && t - S.lastInput > SLEEP_AFTER) S.sleepAt = t;
   if (VIEW.get('pose')) { S.act = VIEW.get('pose'); S.actUntil = t + (+VIEW.get('left') || 900); }   // preview switch: hold one idle action at a chosen moment
@@ -552,9 +676,9 @@ function frame() {
   if (demo && t < S.demoMouse) { S.lastMouse = t; S.wigX = Math.sin(t / 170) * 0.12; S.wigZ = Math.cos(t / 230) * 0.08; S.mouseDown = S.demoMouse - t < 900 && S.demoMouse - t > 650; }
   const mouseOn = mouseGroup.visible && t - S.lastMouse < 1600 && !asleep, mousing = mouseGroup.visible && t - S.lastMouse < 2200 && S.lastMouse > S.lastKey && !asleep;   // paw on the mouse / whole attention on the mouse
   S.wigX *= Math.exp(-dt * 5); S.wigZ *= Math.exp(-dt * 5); S.mouseLean += ((mousing ? 1 : 0) - S.mouseLean) * ease(6);
-  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), 0, MOUSE_AT.z + S.wigZ);
-  mouseLeft.material.color.copy(S.mouseLeft ? BTN.left : BTN.leftIdle);
-  mouseRight.material.color.copy(S.mouseRight ? BTN.right : BTN.rightIdle);
+  mouseGroup.position.set(MOUSE_AT.x + (DESK_DIR > 0 ? Math.min(S.wigX, 0.05) : Math.max(S.wigX, -0.05)), MOUSE_AT.y, MOUSE_AT.z + S.wigZ);
+  mouseLeft.material.opacity = S.mouseLeft ? 0.92 : 0;
+  mouseRight.material.opacity = S.mouseRight ? 0.92 : 0;
   mouseWheel.material.color.copy(S.mouseMid ? BTN.mid : BTN.midIdle);
   markL.material.opacity = S.mouseLeft ? 1 : 0.35;
   markR.material.opacity = S.mouseRight ? 1 : 0.35;
@@ -562,7 +686,7 @@ function frame() {
   S.thump *= Math.exp(-dt * 13);
 
   if (dead) return;
-  { const now = performance.now(); if (now - Math.max(S.lastKey, S.lastMouse, S.wokeAt || 0) > 2500 && !S.pet && now >= S.happyUntil && !window.yunyuBusy && (idleTick = (idleTick + 1) % (asleep ? 4 : 2))) { raf = requestAnimationFrame(frame); return; } }   // [7paws] idle: half rate; asleep: quarter rate
+  { const now = performance.now(); const peekBusy = peekGoal > 0 || peekAmt > 0.01 || Math.abs(peekVel) > 0.02; if (!peekBusy && now - Math.max(S.lastKey, S.lastMouse, S.wokeAt || 0) > 2500 && !S.pet && now >= S.happyUntil && !window.yunyuBusy && (idleTick = (idleTick + 1) % (asleep ? 4 : 2))) { raf = requestAnimationFrame(frame); return; } }   // [7paws] idle: half rate; asleep: quarter rate
   const w = stageEl.clientWidth, h = stageEl.clientHeight; if (!w || !h) { raf = requestAnimationFrame(frame); return; }
   zzz.style.fontSize = (w * 0.063) + 'px';
   if (renderer.domElement.width !== Math.round(w * renderer.getPixelRatio()) || renderer.domElement.height !== Math.round(h * renderer.getPixelRatio())) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.fov = w / h < 1 ? 38 : 31; camera.updateProjectionMatrix(); }
@@ -573,13 +697,17 @@ function frame() {
   camera.position.set(Math.sin(spin) * CAM.z, CAM.y, Math.cos(spin) * CAM.z + (1 - Math.cos(spin)) * LOOK.z); camera.lookAt(LOOK);
 
   // keys
-  const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = -jolt;
-  keys.forEach(k => { if (!k.down && k.glow > 0) k.glow = Math.max(0, k.glow - dt * 5); k.mesh.position.y = 0.145 - (k.down ? 0.045 : 0); k.mesh.material.color.copy(k.base).lerp(hitColor, k.glow); });
+  const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = 0.015 - jolt - peekP * 1.65;
+  board.visible = showKeyboard && peekP < 0.85;
+  mouseGroup.position.y -= peekP * 1.65;
+  mouseGroup.visible = showMouse && peekP < 0.85;
+  keys.forEach(k => { if (!k.down && k.glow > 0) k.glow = Math.max(0, k.glow - dt * 5); k.mesh.position.y = k.restY - (k.down ? 0.016 : 0); k.side.material.color.copy(k.sideBase).lerp(hitColor, k.glow); k.top.material.color.copy(k.topBase).lerp(hitColor, k.glow); });
 
   // body
   S.phase += dt * (asleep ? 0.9 : 1.7 + Math.min(1.4, S.rate * 0.14));
   const breath = reduceMotion ? 0 : Math.sin(S.phase), bounceE = (t - S.bounceAt) / 420, bounce = bounceE < 1 ? Math.sin(Math.PI * bounceE) : 0;
   const reach = (paws.L.pos.z > 0.86 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.86 ? paws.R.pos.x - REST.R.x : 0);
+  if (S.wantTail) { S.wantTail = false; S.act = 'tail'; S.actUntil = t + 700; }
   const act0 = S.act, stretching = act0 === 'stretch', licking = act0 === 'lick', yawning = act0 === 'yawn', flicking = act0 === 'tail', pouncing = act0 === 'pounce', actLeft = S.actUntil - t;
   const yawn = yawning ? Math.sin(clamp(1 - actLeft / 1900, 0, 1) * Math.PI) ** 0.7 : 0, crouch = pouncing && actLeft > 520, swat = pouncing && actLeft <= 520 && actLeft > 120;
   if (pouncing && actLeft <= 520 && !S.pounced) { S.pounced = true; S.bounceAt = t; } if (!pouncing) S.pounced = false;
@@ -600,7 +728,7 @@ function frame() {
   const happy = t < S.happyUntil, calm = !typing && !asleep && !happy && !mousing;
   if (S.wantStretch) { S.wantStretch = false; if (calm && !reduceMotion) { S.act = 'stretch'; S.actUntil = t + 1700; S.nextAct = t + rnd(6000, 12000); } }
   if (calm && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'stretch', 'doze', 'doze']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + (S.act === 'stretch' ? 1700 : S.act === 'doze' ? 2200 : 1400); S.nextAct = t + rnd(5000, 11000); }
-  if (S.act && (t > S.actUntil || !calm)) S.act = null;
+  if (S.act && (t > S.actUntil || (!calm && S.act !== 'tail'))) S.act = null;
   const looking = typing && t - S.lastKey < 1000;
   // While the real cursor is moving, the cat watches the cursor itself: direction is measured from the head's place on screen.
   const follow = mousing && S.pointer && !(demo && t < S.demoMouse); let pdx = 0, pdy = 0;
@@ -610,6 +738,7 @@ function frame() {
   S.turn += (turnT - S.turn) * ease(7); S.nod += (nodT - S.nod) * ease(6); S.tilt += (tiltT - S.tilt) * ease(5);
   { const w = (t - (S.wokeAt || -1e9)) / 750; S.shake = w > 0.15 && w < 1 ? Math.sin(w * 26) * 0.16 * (1 - w) : 0; }
   head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast), S.turn + S.shake, S.tilt); head.position.z = 0.1 - fwd * 0.5 + 0.3 * loaf; head.position.y = (2.3 * P.bodyH + P.neck) * (1 - 0.43 * loaf - 0.16 * S.low) + breath * 0.018 + bounce * 0.09 - (asleep ? 0.14 : 0) - S.thump * 0.02;
+  phones.visible = wearPhones && !asleep;
   { const py = head.position.y; headFix.matrix.set(1, -sx, 0, sx * py,  0, 1, 0, 0,  0, -fwd, 1, fwd * py,  0, 0, 0, 1); }
   const flick = S.act === 'ear' ? Math.sin((S.actUntil - t) / 420 * Math.PI * 2) * 0.28 : 0;
   { const relax = S.lidDir < 0 ? 0.2 * smooth(0.5, 1, S.lid) : 0; ears[0].rotation.z = 0.24 + relax + flick; ears[1].rotation.z = -0.24 - relax - flick * 0.5; ears[0].rotation.x = ears[1].rotation.x = -0.32 * fast; }
@@ -637,9 +766,26 @@ function frame() {
     e.blush.visible = joy > 0.02; if (e.blush.visible) fillPatch(e.blush, e.s * ex * 1.42, ey - er * 1.3, er * 0.46 * joy, er * 0.25 * joy, 0, 0.007);
   }
 
-  // paws
+  // paws. Front legs live on the scene, so a peek has to retarget them onto the same edge as the body.
+  const peekSign = placePeekCat();
   for (const side of ['L', 'R']) {
     const p = paws[side], since = t - p.tapAt;
+    if (peekP > 0.22) {
+      p.mode = 'peek';
+      const sign = peekSign || (peekShown === 'left' ? -1 : 1);
+      const upper = (peekShown === 'left') === (side === 'L');
+      const bob = Math.sin(t / 420 + (upper ? 0 : Math.PI)) * 0.01;
+      head.getWorldPosition(keyWorld);
+      const pawY = keyWorld.y + (upper ? 0.42 : -0.38) + bob;
+      const pawZ = keyWorld.z + 0.05;
+      const edge = frustumEdgeX(sign, pawY, pawZ);
+      tmpGoal.set(Number.isFinite(edge) ? edge - sign * 0.08 : keyWorld.x, pawY, pawZ);
+      p.pos.lerp(tmpGoal, ease(16));
+      shoulderW.set(SHOULDER[side].x, SHOULDER[side].y, SHOULDER[side].z - 0.08);
+      cat.localToWorld(shoulderW);
+      drawLimb(p, shoulderW);
+      continue;
+    }
     if (since < STRIKE) {
       const k = 1 - Math.pow(1 - Math.min(1, since / 60), 3); p.pos.lerpVectors(p.from, p.to, k);
       p.pos.y = since < RISE ? mix(p.from.y, Math.max(p.from.y, p.to.y + 0.7), since / RISE) : mix(Math.max(p.from.y, p.to.y + 0.7), p.to.y - 0.03, Math.pow((since - RISE) / FALL, 2));
@@ -648,10 +794,8 @@ function frame() {
       if (p.held) { p.pos.x += (p.to.x - p.pos.x) * ease(30); p.pos.z += (p.to.z - p.pos.z) * ease(30); p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30); }
       else if (side === MOUSE_PAW && !asleep && since > STRIKE + 110) {
         p.mode = 'mouse'; tmpGoal.copy(mouseGroup.position);
-        const half = S.mouseLeft && !S.mouseRight ? -0.09 : S.mouseRight && !S.mouseLeft ? 0.09 : 0;
-        tmpGoal.x += half;
-        tmpGoal.y = 0.16 - (S.mouseDown ? 0.03 : 0);
-        tmpGoal.z += 0.02;
+        tmpGoal.y = mouseGroup.position.y + 0.045 - (S.mouseDown ? 0.012 : 0);
+        tmpGoal.z -= 0.22;
         p.pos.lerp(tmpGoal, ease(14));
       }
       else if (licking && side === 'R' && since > STRIKE + 110) { p.mode = 'lick'; head.getWorldPosition(tmpGoal); tmpGoal.x += 0.06; tmpGoal.y += -0.5 * P.headSize - Math.sin(t / 140) * 0.06; tmpGoal.z += 0.66 * P.headSize; p.pos.lerp(tmpGoal, ease(12)); }
@@ -670,6 +814,7 @@ function frame() {
   zzz.style.display = asleep ? 'block' : 'none';
   if (asleep) { head.getWorldPosition(proj); proj.x += 0.5; proj.y += 0.5; proj.project(camera); zzz.style.left = ((proj.x + 1) / 2 * w) + 'px'; zzz.style.top = ((1 - proj.y) / 2 * h) + 'px'; }
   S.chips = S.chips.filter(c => { const out = c.gone ? (t - c.gone) / 240 : 0; if (out >= 1) { c.el.remove(); return false; }
+    if (peekP > 0.35) { c.el.style.opacity = '0'; return true; }
     proj.set(c.k.x, 0.75, c.k.z).project(camera); c.el.style.left = ((proj.x + 1) / 2 * w) + 'px'; c.el.style.top = ((1 - proj.y) / 2 * h - out * 8) + 'px'; c.el.style.opacity = String(Math.min(1, (t - c.born) / 80) * (1 - out)); return true; });
   raf = requestAnimationFrame(frame);
 }
@@ -697,6 +842,7 @@ return {
   hitRegions() {
     if (!stageEl.clientWidth || !stageEl.clientHeight) return [];
     scene.updateMatrixWorld(true);
+    if (peekAmt > 0.35) { const box = hitExpand([head]); return [box, box]; }
     return [
       hitExpand([head]),
       hitExpand([torso, ...hindFeet, paws.L.rim, paws.L.core, paws.L.root, paws.L.foot, paws.R.rim, paws.R.core, paws.R.root, paws.R.foot]),
@@ -734,7 +880,10 @@ return {
   },
   setOptions(o) {
     if ('showKeyboard' in o) { showKeyboard = !!o.showKeyboard; activeLayout.group.visible = showKeyboard; }
-    if ('showMouse' in o) mouseGroup.visible = !!o.showMouse;
+    if ('showMouse' in o) showMouse = !!o.showMouse;
+    if ('peek' in o) peekEdge = o.peek === 'left' || o.peek === 'right' ? o.peek : 'none';
+    if ('peekPreview' in o) peekPreview = o.peekPreview === 'left' || o.peekPreview === 'right' ? o.peekPreview : 'none';
+    if ('peekHover' in o) peekHoverWanted = !!o.peekHover;
     if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
     if ('leftMouse' in o) setHanded(!!o.leftMouse);
     if ('coat' in o) setCoat(coatIndex(o.coat));
@@ -744,6 +893,8 @@ return {
     if ('viewer' in o) viewer = !!o.viewer;
     if ('veil' in o) veil = !!o.veil;
     if ('mood' in o) agentMood = o.mood || '';
+    if ('phones' in o) wearPhones = !!o.phones;
+    if ('eco' in o) ecoDraw = !!o.eco;
     showFur();
     if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = (+o.sleepMinutes > 0 ? clamp(+o.sleepMinutes, 1, 120) : 1e12) * 60000;
     if ('showKeyLabels' in o) {
@@ -756,6 +907,7 @@ return {
   // The mouse is being moved somewhere on the system. No position is involved; the paw goes to the mouse and nudges it.
   mouseMoved() { const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + rnd(-0.07, 0.07), -0.16, 0.16); S.wigZ = clamp(S.wigZ + rnd(-0.06, 0.06), -0.12, 0.12); },
   clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = S.mouseLeft = S.mouseRight = S.mouseMid = false; },
+  patTail() { S.wantTail = true; },
   flatPose() {
     const project = obj => { obj.getWorldPosition(proj); proj.project(camera); return { x: (proj.x + 1) / 2, y: (1 - proj.y) / 2 }; };
     return { show: flatMode, head: project(head), left: project(paws.L.foot), right: project(paws.R.foot), asleep: sleeping(performance.now()) };

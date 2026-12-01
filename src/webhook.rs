@@ -5,11 +5,15 @@
 //! `{"title":"构建完成","body":"yunyu 已编译"}`
 //!
 //! `duration` 可选，单位秒，缺省 8，限制在 2 到 30。
+//!
+//! 上下班时间走另一个地址，不进通知队列：
+//! `POST http://127.0.0.1:17321/offwork`
+//! `{"date":"2026-11-30","start":"09:30","end":"18:30"}`
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,8 +33,32 @@ pub struct Notice {
     pub duration: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OffworkCommand {
+    Set { date: chrono::NaiveDate, start: Option<u32>, end: Option<u32> },
+    Clear,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OffworkApplied {
+    pub date: chrono::NaiveDate,
+    pub start: u32,
+    pub end: u32,
+    pub cleared: bool,
+}
+
+pub struct OffworkCall {
+    pub command: OffworkCommand,
+    pub reply: Sender<Result<OffworkApplied, String>>,
+}
+
+pub enum Event {
+    Notice(Notice),
+    Offwork(OffworkCall),
+}
+
 pub struct Service {
-    rx: Receiver<Notice>,
+    rx: Receiver<Event>,
     stop: Arc<AtomicBool>,
     error: Option<String>,
 }
@@ -54,7 +82,7 @@ impl Service {
         self.error.as_deref()
     }
 
-    pub fn try_recv(&self) -> Option<Notice> {
+    pub fn try_recv(&self) -> Option<Event> {
         self.rx.try_recv().ok()
     }
 }
@@ -65,7 +93,7 @@ impl Drop for Service {
     }
 }
 
-fn listen(addr: &str, tx: SyncSender<Notice>, wake: Arc<dyn Fn() + Send + Sync>, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+fn listen(addr: &str, tx: SyncSender<Event>, wake: Arc<dyn Fn() + Send + Sync>, stop: Arc<AtomicBool>) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     thread::Builder::new()
@@ -75,7 +103,7 @@ fn listen(addr: &str, tx: SyncSender<Notice>, wake: Arc<dyn Fn() + Send + Sync>,
     Ok(())
 }
 
-fn serve(listener: TcpListener, tx: SyncSender<Notice>, wake: Arc<dyn Fn() + Send + Sync>, stop: Arc<AtomicBool>) {
+fn serve(listener: TcpListener, tx: SyncSender<Event>, wake: Arc<dyn Fn() + Send + Sync>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
@@ -102,13 +130,19 @@ enum ReadState {
     Done(Outcome),
 }
 
+#[derive(Debug, PartialEq)]
+enum Job {
+    Notice(Notice),
+    Offwork(OffworkCommand),
+}
+
 struct Outcome {
     status: u16,
     body: String,
-    notice: Option<Notice>,
+    job: Option<Job>,
 }
 
-fn handle(mut stream: TcpStream, tx: &SyncSender<Notice>, wake: &dyn Fn()) {
+fn handle(mut stream: TcpStream, tx: &SyncSender<Event>, wake: &dyn Fn()) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     let mut buf = Vec::new();
@@ -131,19 +165,41 @@ fn handle(mut stream: TcpStream, tx: &SyncSender<Notice>, wake: &dyn Fn()) {
             },
         }
     };
-    let Outcome { status, body, notice } = outcome;
-    let (status, body) = if let Some(notice) = notice {
-        match tx.try_send(notice) {
+    let Outcome { status, body, job } = outcome;
+    let (status, body) = match job {
+        Some(Job::Notice(notice)) => match tx.try_send(Event::Notice(notice)) {
             Ok(()) => {
                 wake();
                 (status, body)
             }
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => (503, fail(503, "岛上通知太多，请稍后再试").body),
+        },
+        Some(Job::Offwork(command)) => {
+            let (reply, incoming) = mpsc::channel();
+            match tx.try_send(Event::Offwork(OffworkCall { command, reply })) {
+                Ok(()) => {
+                    wake();
+                    match incoming.recv_timeout(Duration::from_secs(2)) {
+                        Ok(Ok(applied)) => (200, offwork_body(&applied)),
+                        Ok(Err(message)) => (400, fail(400, &message).body),
+                        Err(_) => (503, fail(503, "云屿没有及时处理").body),
+                    }
+                }
+                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => (503, fail(503, "云屿没有及时处理").body),
+            }
         }
-    } else {
-        (status, body)
+        None => (status, body),
     };
     write_json(&mut stream, status, &body);
+}
+
+pub fn offwork_body(applied: &OffworkApplied) -> String {
+    let cleared = if applied.cleared { r#","cleared":true"# } else { "" };
+    format!(r#"{{"ok":true,"date":"{}","start":"{}","end":"{}"{cleared}}}"#, applied.date.format("%Y-%m-%d"), clock_text(applied.start), clock_text(applied.end))
+}
+
+fn clock_text(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, body: &str) {
@@ -208,7 +264,7 @@ fn interpret(buf: &[u8]) -> ReadState {
         return ReadState::Partial;
     }
     let path = target.split('?').next().unwrap_or(target).trim_end_matches('/');
-    if path != "/notify" {
+    if path != "/notify" && path != "/offwork" {
         return ReadState::Done(fail(404, "未知路径"));
     }
     if !method.eq_ignore_ascii_case("POST") {
@@ -216,10 +272,20 @@ fn interpret(buf: &[u8]) -> ReadState {
     }
     let body = &buf[end..end + length];
     let body = body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(body);
-    ReadState::Done(match std::str::from_utf8(body).ok().and_then(|text| parse_notice(text).transpose()) {
-        Some(Ok(notice)) => Outcome { status: 200, body: r#"{"ok":true}"#.into(), notice: Some(notice) },
-        Some(Err(message)) => fail(400, message),
-        None => fail(400, "JSON 无法解析"),
+    let Ok(text) = std::str::from_utf8(body) else {
+        return ReadState::Done(fail(400, "JSON 无法解析"));
+    };
+    ReadState::Done(match path {
+        "/notify" => match parse_notice(text).transpose() {
+            Some(Ok(notice)) => Outcome { status: 200, body: r#"{"ok":true}"#.into(), job: Some(Job::Notice(notice)) },
+            Some(Err(message)) => fail(400, message),
+            None => fail(400, "JSON 无法解析"),
+        },
+        "/offwork" => match parse_offwork(text) {
+            Ok(command) => Outcome { status: 200, body: String::new(), job: Some(Job::Offwork(command)) },
+            Err(message) => fail(400, message),
+        },
+        _ => fail(404, "未知路径"),
     })
 }
 
@@ -266,8 +332,54 @@ fn clean(text: &str, max: usize) -> String {
         .collect()
 }
 
+fn parse_offwork(text: &str) -> Result<OffworkCommand, &'static str> {
+    let text = text.trim();
+    if text.is_empty() { return Err("需要 JSON 对象"); }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "JSON 无法解析")?;
+    let Some(value) = value.as_object() else { return Err("需要 JSON 对象"); };
+    match value.get("clear") {
+        Some(serde_json::Value::Bool(true)) => return Ok(OffworkCommand::Clear),
+        Some(serde_json::Value::Bool(false)) | None => {}
+        Some(_) => return Err("clear 需要是 true 或 false"),
+    }
+    let today = chrono::Local::now().date_naive();
+    let date = match value.get("date") {
+        None | Some(serde_json::Value::Null) => today,
+        Some(serde_json::Value::String(text)) => {
+            let date = chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").map_err(|_| "日期要写成 2026-11-30")?;
+            if date != today { return Err("只能下发今天的上下班时间"); }
+            date
+        }
+        Some(_) => return Err("日期要写成 2026-11-30"),
+    };
+    let start = optional_clock(value.get("start"))?;
+    let end = optional_clock(value.get("end"))?;
+    if start.is_none() && end.is_none() { return Err("需要 start 或 end"); }
+    if start.zip(end).is_some_and(|(start, end)| start >= end) { return Err("上班时间要早于下班时间"); }
+    Ok(OffworkCommand::Set { date, start, end })
+}
+
+fn optional_clock(value: Option<&serde_json::Value>) -> Result<Option<u32>, &'static str> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => parse_clock(text).map(Some),
+        Some(_) => Err("时间要写成 09:30"),
+    }
+}
+
+fn parse_clock(text: &str) -> Result<u32, &'static str> {
+    let Some((hour, minute)) = text.trim().split_once([':', '：']) else { return Err("时间要写成 09:30"); };
+    if hour.is_empty() || hour.len() > 2 || minute.len() != 2 || !hour.bytes().all(|b| b.is_ascii_digit()) || !minute.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("时间要写成 09:30");
+    }
+    let hour: u32 = hour.parse().map_err(|_| "时间要写成 09:30")?;
+    let minute: u32 = minute.parse().map_err(|_| "时间要写成 09:30")?;
+    if hour > 23 || minute > 59 { return Err("时间要写成 09:30"); }
+    Ok(hour * 60 + minute)
+}
+
 fn fail(status: u16, message: &str) -> Outcome {
-    Outcome { status, body: format!(r#"{{"ok":false,"error":"{message}"}}"#), notice: None }
+    Outcome { status, body: format!(r#"{{"ok":false,"error":"{message}"}}"#), job: None }
 }
 
 fn header_end(buf: &[u8]) -> Option<usize> {
@@ -300,14 +412,14 @@ mod tests {
         let outcome = done(&request("POST", "/notify", r#"{"title":"构建完成","body":"yunyu 已编译"}"#));
         assert_eq!(outcome.status, 200);
         assert_eq!(outcome.body, r#"{"ok":true}"#);
-        assert_eq!(outcome.notice, Some(Notice { title: "构建完成".into(), body: "yunyu 已编译".into(), duration: 8.0 }));
+        assert_eq!(outcome.job, Some(Job::Notice(Notice { title: "构建完成".into(), body: "yunyu 已编译".into(), duration: 8.0 })));
     }
 
     #[test]
     fn missing_title_unknown_path_and_get_are_rejected() {
         let missing = done(&request("POST", "/notify", r#"{"body":"只有正文"}"#));
         assert_eq!(missing.status, 400);
-        assert!(missing.notice.is_none());
+        assert!(missing.job.is_none());
         assert_eq!(done(&request("POST", "/other", r#"{"title":"构建完成"}"#)).status, 404);
         assert_eq!(done(&request("GET", "/notify", "")).status, 405);
     }
@@ -315,9 +427,11 @@ mod tests {
     #[test]
     fn duration_is_clamped_and_extra_fields_are_ignored() {
         let outcome = done(&request("POST", "/notify", r#"{"title":"完成","body":"好了","duration":120,"source":"ci"}"#));
-        assert_eq!(outcome.notice.unwrap().duration, 30.0);
+        let Job::Notice(notice) = outcome.job.unwrap() else { panic!("应是通知"); };
+        assert_eq!(notice.duration, 30.0);
         let short = done(&request("POST", "/notify", r#"{"title":"完成","duration":0.1}"#));
-        assert_eq!(short.notice.unwrap().duration, 2.0);
+        let Job::Notice(notice) = short.job.unwrap() else { panic!("应是通知"); };
+        assert_eq!(notice.duration, 2.0);
     }
 
     #[test]
@@ -355,7 +469,47 @@ mod tests {
         response.clear();
         second.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().title, "构建完成");
+        let Event::Notice(notice) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("应是通知"); };
+        assert_eq!(notice.title, "构建完成");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn offwork_accepts_today_and_rejects_another_date() {
+        let today = chrono::Local::now().date_naive();
+        let outcome = done(&request("POST", "/offwork", &format!(r#"{{"date":"{today}","end":"18:30"}}"#)));
+        assert_eq!(outcome.job, Some(Job::Offwork(OffworkCommand::Set { date: today, start: None, end: Some(18 * 60 + 30) })));
+        assert_eq!(done(&request("POST", "/offwork", r#"{"date":"1999-01-01","end":"18:30"}"#)).status, 400);
+        assert_eq!(done(&request("POST", "/offwork", r#"{"start":"18:00","end":"09:00"}"#)).status, 400);
+        assert!(matches!(done(&request("POST", "/offwork", r#"{"clear":true}"#)).job, Some(Job::Offwork(OffworkCommand::Clear))));
+        assert_eq!(done(&request("GET", "/offwork", "")).status, 405);
+    }
+
+    #[test]
+    fn offwork_post_returns_the_clocks_the_app_applies() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle(stream, &tx, &|| {});
+        });
+        let today = chrono::Local::now().date_naive();
+        let worker = thread::spawn(move || {
+            let Event::Offwork(call) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("应是上下班时间"); };
+            call.reply.send(Ok(OffworkApplied { date: today, start: 9 * 60 + 30, end: 18 * 60 + 30, cleared: false })).unwrap();
+        });
+        let body = format!(r#"{{"date":"{today}","start":"09:30","end":"18:30"}}"#);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write!(stream, "POST /offwork HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream.flush().unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(r#""start":"09:30""#), "{response}");
+        assert!(response.contains(r#""end":"18:30""#), "{response}");
+        server.join().unwrap();
+        worker.join().unwrap();
     }
 }

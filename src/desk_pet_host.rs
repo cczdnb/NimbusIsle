@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::{clamp_window, place, Anchor, Content, Prefs, Px};
+use super::{clamp_window, loose_drag, place, snap_peek_window, Anchor, Content, Prefs, Px};
 
 struct Host {
     hwnd: HWND,
@@ -30,7 +30,12 @@ struct Host {
     privacy: bool,
     veil: bool,
     edge_peek: bool,
-    peek_until: u64,
+    peek_edge: String,
+    peek_preview: String,
+    peek_candidate: String,
+    peek_candidate_at: u64,
+    peek_suppress: String,
+    peek_hover: bool,
     password_at: u64,
     dragging: bool,
     was_down: bool,
@@ -44,6 +49,12 @@ struct Host {
     moved: Option<(i32, i32)>,
     want_show: bool,
     composition: Option<CompositionKeep>,
+    yielding: bool,
+    yield_target: isize,
+    yield_at: u64,
+    eco_at: u64,
+    eco: super::scene::EcoLatch,
+    hint: super::scene::AdminHintLatch,
 }
 
 struct CompositionKeep {
@@ -70,6 +81,49 @@ static FRAME: Mutex<Content> = Mutex::new(Content::full());
 static COMPOSITION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const WS_EX_NOREDIRECTIONBITMAP: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0020_0000);
 static ERROR: Mutex<String> = Mutex::new(String::new());
+static STAGE: Mutex<Stage> = Mutex::new(Stage { phones: false, eco: false, hint: String::new() });
+static BAR: Mutex<isize> = Mutex::new(0);
+static EXE_CACHE: Mutex<Vec<(u32, String, u64)>> = Mutex::new(Vec::new());
+
+struct Stage {
+    phones: bool,
+    eco: bool,
+    hint: String,
+}
+
+pub(super) fn stage_now() -> (bool, bool, String) {
+    STAGE.lock().map(|stage| (stage.phones, stage.eco, stage.hint.clone())).unwrap_or((false, false, String::new()))
+}
+
+fn store_stage(phones: bool, eco: bool, hint: String) {
+    if let Ok(mut stage) = STAGE.lock() {
+        if stage.phones != phones || stage.eco != eco || stage.hint != hint {
+            *stage = Stage { phones, eco, hint };
+        }
+    }
+}
+
+pub(super) fn self_elevated() -> bool {
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+pub(super) fn restart_elevated() -> bool {
+    if self_elevated() { return false; }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let file = wide_path(&exe);
+    let params = wide(&format!("--restart-after {}", std::process::id()));
+    let verb = wide("runas");
+    let mut info = windows::Win32::UI::Shell::SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<windows::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32,
+        fMask: windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS | windows::Win32::UI::Shell::SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0 as i32,
+        ..Default::default()
+    };
+    unsafe { windows::Win32::UI::Shell::ShellExecuteExW(&mut info).is_ok() }
+}
 
 thread_local! {
     static HOST: Cell<*mut Host> = const { Cell::new(std::ptr::null_mut()) };
@@ -86,9 +140,25 @@ pub(super) fn sync(prefs: &mut Prefs, anchor: Option<&Anchor>) -> bool {
     if !prefs.enabled {
         FAILED.with(|failed| failed.set(false));
         set_error("");
+        super::set_paused(false);
+        hide_pause_bar();
+        store_stage(false, false, String::new());
         destroy();
         return false;
     }
+    if super::paused() {
+        with_host(|host| {
+            host.hide();
+            host.yielding = false;
+            host.yield_target = 0;
+            super::scene::reset_eco(&mut host.eco);
+        });
+        reseed_keys();
+        store_stage(false, false, String::new());
+        show_pause_bar();
+        return false;
+    }
+    hide_pause_bar();
     let Some(anchor) = anchor.filter(|anchor| anchor.show) else {
         with_host(|host| host.hide());
         return false;
@@ -104,20 +174,31 @@ pub(super) fn sync(prefs: &mut Prefs, anchor: Option<&Anchor>) -> bool {
     let mut changed = false;
     let content = FRAME.lock().map(|frame| *frame).unwrap_or(Content::full());
     with_host(|host| {
-        let (mut x, mut y, w, h, pinned) = place(prefs, anchor, content);
+        let free_monitor = match (prefs.x, prefs.y) {
+            (Some(px), Some(py)) => monitor_at((px, py)),
+            _ => anchor.monitor,
+        };
+        let (mut x, mut y, w, h, pinned) = place(prefs, anchor, content, free_monitor);
         changed = pinned;
         host.free = prefs.free;
         host.click_through = prefs.click_through;
         host.privacy = prefs.privacy;
         host.edge_peek = prefs.edge_peek;
         host.island = anchor.island;
-        if host.free && host.edge_peek && !host.dragging {
-            let monitor = monitor_at(host.cursor);
-            let settled = super::clamp_window(x, y, (w, h), content, monitor);
-            let now = now_ms();
-            let near = near_rect(host.cursor, x, y, w, h, 56) || near_rect(host.cursor, host.rect.0, host.rect.1, w, h, 56);
-            if (x, y) != settled && near { host.peek_until = now.saturating_add(1800); }
-            if now < host.peek_until { x = settled.0; y = settled.1; }
+        if !host.edge_peek {
+            host.clear_peek();
+        } else if host.free && !host.dragging && host.peek_edge != "none" {
+            let center = (host.rect.0 + host.rect.2 / 2, host.rect.1 + host.rect.3 / 2);
+            let monitor = monitor_at(center);
+            if let Some((sx, sy)) = snap_peek_window(&host.peek_edge, y, w, h, monitor) {
+                x = sx;
+                y = sy;
+                if prefs.x != Some(sx) || prefs.y != Some(sy) {
+                    prefs.x = Some(sx);
+                    prefs.y = Some(sy);
+                    changed = true;
+                }
+            }
         }
         host.place_window(x, y, w, h, true);
         // 这扇窗口的 WM_TIMER 到不了自己的过程（样式从创建后就不再更新）。
@@ -133,10 +214,12 @@ pub(super) fn sync(prefs: &mut Prefs, anchor: Option<&Anchor>) -> bool {
     changed
 }
 
-fn options_json(prefs: &Prefs, veil: bool) -> String {
+fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: bool) -> String {
+    let act = super::act_now();
+    let (phones, eco, hint) = stage_now();
     serde_json::json!({
         "t": "opt",
-        "coat": super::normalize_coat(&prefs.coat),
+        "coat": super::normalize_coat_for(&prefs.species, &prefs.coat),
         "opacity": super::snap_opacity(prefs.opacity) as f32 / 100.0,
         "layout": if prefs.layout_104 { "108" } else { "65" },
         "character": super::normalize_character(&prefs.character),
@@ -155,7 +238,15 @@ fn options_json(prefs: &Prefs, veil: bool) -> String {
         "keySound": prefs.key_sound,
         "mouseSound": prefs.mouse_sound,
         "species": super::normalize_species(&prefs.species),
-        "mood": super::mood_now(),
+        "mood": act.mood(),
+        "act": act.kind(),
+        "actText": act.text(),
+        "eco": eco,
+        "phones": phones,
+        "hint": hint,
+        "peek": peek,
+        "peekPreview": preview,
+        "peekHover": hover,
     }).to_string()
 }
 
@@ -184,11 +275,15 @@ fn create(anchor: &Anchor) -> std::result::Result<(), String> {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let host = Box::new(Host {
             hwnd, controller: None, webview: None, ready: false, shown: false,
-            free: false, click_through: false, privacy: false, veil: false, edge_peek: true, peek_until: 0, password_at: 0,
+            free: false, click_through: false, privacy: false, veil: false, edge_peek: true,
+            peek_edge: "none".into(), peek_preview: "none".into(), peek_candidate: "none".into(), peek_candidate_at: 0, peek_suppress: "none".into(), peek_hover: false,
+            password_at: 0,
             ignore: false,
             dragging: false, was_down: false,
             drag: (0, 0), cursor: (0, 0), buttons: 0, rect: (0, 0, 64, 64),
             options: String::new(), island: anchor.island, moved: None, want_show: false, composition: None,
+            yielding: false, yield_target: 0, yield_at: 0, eco_at: 0,
+            eco: super::scene::EcoLatch::default(), hint: super::scene::AdminHintLatch::default(),
         });
         let ptr = Box::into_raw(host);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
@@ -436,8 +531,9 @@ impl Host {
         if self.dragging { return; }
         let next = (x, y, w, h);
         if next != self.rect || (show && !self.shown && self.ready) {
+            let z = if self.yielding { HWND_NOTOPMOST } else { HWND_TOPMOST };
             unsafe {
-                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | if show && self.ready { SWP_SHOWWINDOW } else { SWP_NOACTIVATE });
+                let _ = SetWindowPos(self.hwnd, z, x, y, w, h, SWP_NOACTIVATE | if show && self.ready { SWP_SHOWWINDOW } else { SWP_NOACTIVATE });
                 if let Some(controller) = &self.controller {
                     let _ = controller.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h });
                     let _ = controller.NotifyParentWindowPositionChanged();
@@ -452,10 +548,16 @@ impl Host {
         if self.island == 0 { return; }
         unsafe {
             let _ = SetWindowPos(HWND(self.island as *mut c_void), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            // 岛的窗口比猫大。岛留在最前会把猫盖住，所以猫再回到岛上面。
+            // 猫身以外仍是穿透，点岛不会被这扇窗口吃掉。
+            if !self.yielding {
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
     }
 
     fn tick(&mut self) {
+        self.scan_stage();
         let cursor = cursor_pos();
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
         let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
@@ -466,28 +568,35 @@ impl Host {
         let locked = self.click_through && !alt;
         if down && !self.was_down && self.free && body && !locked {
             self.dragging = true;
+            if self.peek_edge != "none" {
+                self.peek_suppress = self.peek_edge.clone();
+                self.peek_edge = "none".into();
+                self.peek_preview = "none".into();
+            }
             if let Some(rect) = window_rect(self.hwnd) {
                 self.drag = (cursor.0 - rect.left, cursor.1 - rect.top);
             }
         }
         if self.dragging && down {
-            let x = cursor.0 - self.drag.0;
-            let y = cursor.1 - self.drag.1;
             let size = (self.rect.2, self.rect.3);
-            let monitor = monitor_at(cursor);
+            let raw_x = cursor.0 - self.drag.0;
+            let raw_y = cursor.1 - self.drag.1;
             let content = FRAME.lock().map(|frame| *frame).unwrap_or(Content::full());
             let (x, y) = if self.edge_peek {
-                super::peek_window(x, y, size, content, monitor, 36)
+                loose_drag(raw_x, raw_y, size, virtual_screen())
             } else {
-                clamp_window(x, y, size, content, monitor)
+                let aim = monitor_at((raw_x + size.0 / 2, raw_y + size.1 / 2));
+                clamp_window(raw_x, raw_y, size, content, aim)
             };
+            // 夹住之后把抓取点改到实际窗口上。否则光标已经越过屏幕边，窗口不动，往回拖也要等光标追上来。
+            self.drag = (cursor.0 - x, cursor.1 - y);
+            if self.edge_peek { self.note_peek(cursor, x, size, monitor_at(cursor)); }
             unsafe { let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, size.0, size.1, SWP_NOACTIVATE); }
             self.rect.0 = x;
             self.rect.1 = y;
         }
         if !down && self.dragging {
-            self.dragging = false;
-            self.moved = Some((self.rect.0, self.rect.1));
+            self.finish_drag(cursor);
         }
         self.was_down = down;
         self.refresh_veil();
@@ -515,11 +624,12 @@ impl Host {
         }
         self.cursor = cursor;
         self.buttons = buttons;
+        self.peek_hover = self.edge_peek && self.peek_edge != "none" && hit(cursor, self.hwnd, Some(0));
         self.flush_keys();
     }
 
     fn publish(&mut self, prefs: &Prefs) {
-        let options = options_json(prefs, self.veil);
+        let options = options_json(prefs, self.veil, &self.peek_edge, &self.peek_preview, self.peek_hover);
         if self.ready && options != self.options {
             if let Some(webview) = &self.webview { post(webview, &options); }
             self.options = options;
@@ -552,6 +662,101 @@ impl Host {
                 "side": if left { "L" } else { "R" },
             }).to_string());
         }
+    }
+
+    fn clear_peek(&mut self) {
+        self.peek_edge = "none".into();
+        self.peek_preview = "none".into();
+        self.peek_candidate = "none".into();
+        self.peek_suppress = "none".into();
+        self.peek_hover = false;
+    }
+
+    fn note_peek(&mut self, cursor: (i32, i32), win_x: i32, size: (i32, i32), monitor: Px) {
+        let detected = super::detect_peek_edge(cursor.0, cursor.1, win_x, size.0, monitor);
+        if self.peek_suppress != "none" && detected == "none" {
+            self.peek_suppress = "none".into();
+        }
+        let raw = if self.peek_suppress != "none" && detected == self.peek_suppress { "none" } else { detected };
+        let now = now_ms();
+        if raw == "none" {
+            self.peek_candidate = "none".into();
+            self.peek_preview = "none".into();
+        } else if self.peek_candidate != raw {
+            self.peek_candidate = raw.into();
+            self.peek_candidate_at = now;
+            self.peek_preview = "none".into();
+        } else if self.peek_preview != raw && now.saturating_sub(self.peek_candidate_at) >= 200 {
+            self.peek_preview = raw.into();
+        }
+    }
+
+    fn finish_drag(&mut self, cursor: (i32, i32)) {
+        self.dragging = false;
+        let size = (self.rect.2, self.rect.3);
+        let content = FRAME.lock().map(|frame| *frame).unwrap_or(Content::full());
+        let mut pos = (self.rect.0, self.rect.1);
+        let cursor_monitor = monitor_at(cursor);
+        let window_monitor = monitor_at((pos.0 + size.0 / 2, pos.1 + size.1 / 2));
+        if self.edge_peek && (self.peek_preview == "left" || self.peek_preview == "right") {
+            if let Some(snap) = snap_peek_window(&self.peek_preview, pos.1, size.0, size.1, cursor_monitor) {
+                self.peek_edge = self.peek_preview.clone();
+                pos = snap;
+            }
+        } else if self.edge_peek {
+            self.peek_edge = "none".into();
+            pos = clamp_window(pos.0, pos.1, size, content, window_monitor);
+        }
+        self.peek_preview = "none".into();
+        self.peek_candidate = "none".into();
+        self.peek_suppress = "none".into();
+        if pos != (self.rect.0, self.rect.1) {
+            unsafe { let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, pos.0, pos.1, size.0, size.1, SWP_NOACTIVATE); }
+            self.rect.0 = pos.0;
+            self.rect.1 = pos.1;
+        }
+        self.moved = Some(pos);
+    }
+
+    fn scan_stage(&mut self) {
+        let now = now_ms();
+        if now.saturating_sub(self.yield_at) >= 200 {
+            self.yield_at = now;
+            if !self.dragging { self.apply_yield(); }
+        }
+        if now.saturating_sub(self.eco_at) >= 2_000 {
+            self.eco_at = now;
+            self.apply_eco(now);
+        }
+    }
+
+    fn apply_yield(&mut self) {
+        let target = foreground_cover(self.hwnd);
+        let yielding = target.is_some();
+        let next = target.map(|hwnd| hwnd.0 as isize).unwrap_or(0);
+        if yielding == self.yielding && next == self.yield_target { return; }
+        self.yielding = yielding;
+        self.yield_target = next;
+        unsafe {
+            if let Some(hwnd) = target {
+                let _ = SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(self.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            } else {
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        if let Some(controller) = &self.controller {
+            unsafe { let _ = controller.NotifyParentWindowPositionChanged(); }
+        }
+    }
+
+    fn apply_eco(&mut self, now: u64) {
+        let (path, title, elevated) = foreground_info();
+        let kind = super::scene::classify_foreground(&path, &title);
+        let (phones, eco) = super::scene::step_eco(&mut self.eco, kind);
+        let cue = super::scene::admin_cue(kind, &path, elevated, self_elevated());
+        let hint = super::scene::step_admin_hint(&mut self.hint, now, &path, cue).to_string();
+        store_stage(phones, eco, hint);
     }
 }
 
@@ -589,6 +794,16 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
     Some(rect)
 }
 
+fn virtual_screen() -> Px {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        Px { left: x, top: y, right: x + w, bottom: y + h }
+    }
+}
+
 fn monitor_at(cursor: (i32, i32)) -> Px {
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: cursor.0, y: cursor.1 }, MONITOR_DEFAULTTONEAREST);
@@ -618,15 +833,6 @@ fn apply_click_through(hwnd: HWND, ignore: bool) {
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
-}
-
-fn near_rect(cursor: (i32, i32), x: i32, y: i32, w: i32, h: i32, pad: i32) -> bool {
-    cursor.0 >= x - pad && cursor.0 <= x + w + pad && cursor.1 >= y - pad && cursor.1 <= y + h + pad
-}
-
-fn near_window(cursor: (i32, i32), hwnd: HWND, pad: i32) -> bool {
-    let Some(rect) = window_rect(hwnd) else { return false };
-    cursor.0 >= rect.left - pad && cursor.0 <= rect.right + pad && cursor.1 >= rect.top - pad && cursor.1 <= rect.bottom + pad
 }
 
 fn now_ms() -> u64 {
@@ -696,6 +902,9 @@ fn assets_dir() -> std::io::Result<std::path::PathBuf> {
     write_same(&dir.join("sfx").join("key.wav"), include_bytes!("../assets/deskpet/sfx/key.wav"))?;
     write_same(&dir.join("sfx").join("mouse.wav"), include_bytes!("../assets/deskpet/sfx/mouse.wav"))?;
     write_same(&dir.join("sfx").join("purr.wav"), include_bytes!("../assets/deskpet/sfx/purr.wav"))?;
+    write_same(&dir.join("sfx").join("wait.wav"), include_bytes!("../assets/deskpet/sfx/wait.wav"))?;
+    write_same(&dir.join("sfx").join("error.wav"), include_bytes!("../assets/deskpet/sfx/error.wav"))?;
+    write_same(&dir.join("sfx").join("done.wav"), include_bytes!("../assets/deskpet/sfx/done.wav"))?;
     Ok(dir)
 }
 
@@ -720,6 +929,194 @@ fn with_host<T>(f: impl FnOnce(&mut Host) -> T) -> Option<T> {
     let value = unsafe { f(&mut *ptr) };
     BUSY.with(|busy| busy.set(false));
     Some(value)
+}
+
+fn reseed_keys() {
+    if let Ok(mut keys) = KEYS.lock() {
+        keys.held.clear();
+        keys.queue.clear();
+        keys.seeded = false;
+    }
+}
+
+fn wide_path(path: &std::path::Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// 只看前台那一扇窗口。扫全部顶层窗口会把猫压到资源管理器或编辑器后面。
+fn foreground_cover(pet: HWND) -> Option<HWND> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() || hwnd == pet { return None; }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut ours = 0u32;
+        let _ = GetWindowThreadProcessId(pet, Some(&mut ours));
+        if pid == 0 || pid == ours || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() { return None; }
+        let Some(pet_rect) = window_rect(pet) else { return None; };
+        let Some(rect) = window_rect(hwnd) else { return None; };
+        let overlap = super::scene::rects_overlap(
+            (pet_rect.left, pet_rect.top, pet_rect.right, pet_rect.bottom),
+            (rect.left, rect.top, rect.right, rect.bottom),
+        );
+        let class_name = window_class(hwnd);
+        let exe = process_exe(hwnd);
+        let topmost = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+        let fullscreen = window_fullscreen(hwnd);
+        let cover = super::scene::Cover { exe: &exe, class_name: &class_name, topmost, fullscreen, overlaps: overlap, visible: true };
+        super::scene::yields_to(&cover).then_some(hwnd)
+    }
+}
+
+fn window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 96];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 { return String::new(); }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn process_exe(hwnd: HWND) -> String {
+    let mut pid = 0u32;
+    unsafe { let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    if pid == 0 { return String::new(); }
+    let now = now_ms();
+    if let Ok(mut cache) = EXE_CACHE.lock() {
+        if let Some((_, exe, _)) = cache.iter().find(|(cached, _, at)| *cached == pid && now.saturating_sub(*at) < 30_000) {
+            return exe.clone();
+        }
+        cache.retain(|(_, _, at)| now.saturating_sub(*at) < 30_000);
+        let extra = cache.len().saturating_sub(64);
+        if extra > 0 { cache.drain(0..extra); }
+    }
+    let exe = query_exe(pid);
+    if !exe.is_empty() {
+        if let Ok(mut cache) = EXE_CACHE.lock() { cache.push((pid, exe.clone(), now)); }
+    }
+    exe
+}
+
+fn query_exe(pid: u32) -> String {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new(); };
+        let mut buf = [0u16; 520];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, windows::Win32::System::Threading::PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size);
+        let _ = CloseHandle(handle);
+        if ok.is_err() || size == 0 { return String::new(); }
+        String::from_utf16_lossy(&buf[..size as usize])
+    }
+}
+
+fn process_elevated(pid: u32) -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false; };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        if opened.is_err() { return false; }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut written = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut elevation as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut written);
+        let _ = CloseHandle(token);
+        ok.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+
+fn foreground_info() -> (String, String, bool) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() { return (String::new(), String::new(), false); }
+        let mut title = [0u16; 128];
+        let len = GetWindowTextW(hwnd, &mut title);
+        let title = if len > 0 { String::from_utf16_lossy(&title[..len as usize]) } else { String::new() };
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (process_exe(hwnd), title, pid != 0 && process_elevated(pid))
+    }
+}
+
+fn window_fullscreen(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let Some(rect) = window_rect(hwnd) else { return false; };
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..MONITORINFO::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() { return false; }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let caption = style & WS_CAPTION.0 == WS_CAPTION.0;
+        super::scene::is_true_fullscreen(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom),
+            (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom),
+            IsZoomed(hwnd).as_bool() && caption,
+        )
+    }
+}
+
+fn show_pause_bar() {
+    unsafe {
+        let hwnd = pause_bar();
+        if hwnd.0.is_null() { return; }
+        let monitor = monitor_at(cursor_pos());
+        let width = 168;
+        let height = 36;
+        let x = monitor.left + ((monitor.right - monitor.left) - width) / 2;
+        let y = monitor.bottom - 84;
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+fn hide_pause_bar() {
+    let hwnd = BAR.lock().ok().map(|guard| *guard).unwrap_or(0);
+    if hwnd != 0 {
+        unsafe { let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE); }
+    }
+}
+
+fn pause_bar() -> HWND {
+    if let Ok(existing) = BAR.lock() {
+        if *existing != 0 { return HWND(*existing as *mut _); }
+    }
+    unsafe {
+        let class = w!("YunyuDeskPetPause");
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let brush = windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH);
+        let cursor = LoadCursorW(None, IDC_HAND).unwrap_or_default();
+        let wc = WNDCLASSW { lpfnWndProc: Some(pause_proc), hInstance: instance.into(), lpszClassName: class, hbrBackground: HBRUSH(brush.0), hCursor: cursor, ..Default::default() };
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return HWND::default(); }
+        let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!("桌宠已暂停"), WS_POPUP, 0, 0, 168, 36, None, None, instance, None) else { return HWND::default(); };
+        if let Ok(mut slot) = BAR.lock() { *slot = hwnd.0 as isize; }
+        hwnd
+    }
+}
+
+unsafe extern "system" fn pause_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_LBUTTONUP {
+        super::set_paused(false);
+        let _ = hwnd;
+        return LRESULT(0);
+    }
+    if msg == WM_PAINT {
+        use windows::Win32::Graphics::Gdi::{BeginPaint, DrawTextW, EndPaint, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT};
+        let mut paint = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut paint);
+        if !dc.is_invalid() {
+            let _ = SetBkMode(dc, TRANSPARENT);
+            let _ = SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00F4_EFE4));
+            let mut text = wide("桌宠已暂停");
+            let mut rect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rect);
+            let end = text.len().saturating_sub(1);
+            let _ = DrawTextW(dc, &mut text[..end], &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let _ = EndPaint(hwnd, &paint);
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
 }
 
 /// 全局键盘钩子挂在界面线程上，这一帧一旦卡住超过系统时限，钩子会被卸掉，之后按键全部丢失。

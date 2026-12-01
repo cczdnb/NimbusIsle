@@ -14,7 +14,7 @@ function blip(name) {
   audio.currentTime = 0;
   audio.play().catch(() => {});
 }
-let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '' };
+let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '', act: '', actText: '', eco: false, phones: false, hint: '' };
 let appliedLayout = '65';
 const mood = {
   enabled: true, annoy: 0, cross: false, crossSince: 0, lastPoke: -1e15,
@@ -166,6 +166,7 @@ function setPurr(level) {
 
 function releaseKeys() {
   keys.clear();
+  virtual.clear();
   if (api) api.clear();
 }
 
@@ -183,15 +184,12 @@ function loadScript(src) {
 
 function mountSpecies(id) {
   if (mounting) return mounting;
-  const species = id === 'duck' || id === 'dog' ? id : 'cat';
+  const species = id === 'duck' ? 'duck' : 'cat';
   mounting = (async () => {
-    if (species === 'duck') await loadScript('7paws-duck.js');
-    if (species === 'dog') {
-      await loadScript('GLTFLoader.js');
-      await loadScript('dog.js');
-    }
+    // 先留下猫的工厂。鸭子脚本会改写 window.createCat，换回去时还要用原来那只。
     if (window.createCat && !window.__createCat) window.__createCat = window.createCat;
-    const factory = species === 'duck' ? window.createDuck : species === 'dog' ? window.createDog : window.__createCat;
+    if (species === 'duck') await loadScript('7paws-duck.js');
+    const factory = species === 'duck' ? window.createDuck : window.__createCat;
     if (!factory) return;
     if (api && api.destroy) api.destroy();
     stage.replaceChildren();
@@ -231,12 +229,128 @@ function apply(message) {
     viewer: !!opts.viewer,
     veil: !!opts.veil,
     mood: opts.mood || '',
+    phones: !!opts.phones,
+    eco: !!opts.eco,
+    peek: opts.peek || 'none',
+    peekPreview: opts.peekPreview || 'none',
+    peekHover: !!opts.peekHover,
   });
+  showBubble();
+  driveAct();
   const layout = (opts.layout === '108' || opts.layout === '104') ? '108' : '65';
   if (layout !== appliedLayout) {
     appliedLayout = layout;
     releaseKeys();
     api.setLayout(layout);
+  }
+}
+
+const bubble = document.getElementById('bubble');
+const ACT_KEYS = ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyJ', 'KeyK', 'KeyL', 'Space', 'Enter', 'Backspace'];
+const virtual = new Set();
+let yieldUntil = 0;
+let actKind = '';
+let typeTimer = 0;
+let tailTimer = 0;
+let burst = 0;
+let lastNotice = 0;
+let noticed = '';
+
+function hiddenAct() {
+  return !!(opts.privacy || opts.veil);
+}
+
+function showBubble() {
+  if (!bubble) return;
+  const text = hiddenAct() ? '' : (opts.actText || opts.hint || '');
+  bubble.hidden = !text;
+  bubble.textContent = text;
+}
+
+function pushInput() {
+  if (!api) return;
+  if (hiddenAct() || performance.now() < yieldUntil) {
+    api.setInput(keys, buttons);
+    return;
+  }
+  const merged = new Set(keys);
+  virtual.forEach((code) => merged.add(code));
+  api.setInput(merged, buttons);
+}
+
+function releaseVirtual() {
+  virtual.clear();
+  pushInput();
+}
+
+function noteReal() {
+  yieldUntil = performance.now() + 2400;
+  releaseVirtual();
+}
+
+function stopMotion() {
+  if (typeTimer) { clearTimeout(typeTimer); typeTimer = 0; }
+  if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
+  releaseVirtual();
+}
+
+function notice(kind) {
+  if (kind !== 'wait' && kind !== 'error' && kind !== 'done') return;
+  const now = performance.now();
+  if (kind === noticed && now - lastNotice < 1200) return;
+  noticed = kind;
+  lastNotice = now;
+  blip(kind);
+}
+
+function scheduleType(delay) {
+  if (typeTimer) clearTimeout(typeTimer);
+  typeTimer = setTimeout(() => {
+    typeTimer = 0;
+    if (actKind !== 'type' || hiddenAct()) return;
+    if (performance.now() < yieldUntil) { scheduleType(260); return; }
+    const code = ACT_KEYS[Math.floor(Math.random() * ACT_KEYS.length)];
+    virtual.add(code);
+    pushInput();
+    setTimeout(() => { virtual.delete(code); pushInput(); }, 55 + Math.floor(Math.random() * 55));
+    burst -= 1;
+    if (burst <= 0) {
+      burst = 5 + Math.floor(Math.random() * 8);
+      scheduleType(300 + Math.floor(Math.random() * 300));
+    } else {
+      scheduleType(75 + Math.floor(Math.random() * 105));
+    }
+  }, delay);
+}
+
+function scheduleTail() {
+  let taps = 0;
+  const step = () => {
+    tailTimer = 0;
+    if (actKind !== 'tail' || hiddenAct()) return;
+    if (performance.now() < yieldUntil) { tailTimer = setTimeout(step, 400); return; }
+    if (taps >= 2) { taps = 0; tailTimer = setTimeout(step, 800); return; }
+    if (api && api.patTail) api.patTail();
+    virtual.add('Enter');
+    pushInput();
+    setTimeout(() => { virtual.delete('Enter'); pushInput(); }, 140);
+    taps += 1;
+    tailTimer = setTimeout(step, 360);
+  };
+  tailTimer = setTimeout(step, 40);
+}
+
+function driveAct() {
+  const kind = hiddenAct() ? '' : (opts.act || '');
+  if (kind === actKind) return;
+  stopMotion();
+  actKind = kind;
+  notice(kind);
+  if (kind === 'type') {
+    burst = 5 + Math.floor(Math.random() * 8);
+    scheduleType(40);
+  } else if (kind === 'tail') {
+    scheduleTail();
   }
 }
 
@@ -261,6 +375,7 @@ if (window.chrome && chrome.webview) {
     if (message.t === 'opt') apply(message);
     else if (message.t === 'key' && api) {
       if (opts.privacy) {
+        noteReal();
         if (keys.size) releaseKeys();
         if (message.down && !message.repeat) {
           noteKey(performance.now());
@@ -270,6 +385,7 @@ if (window.chrome && chrome.webview) {
       }
       if (!message.code) {
         if (message.down && !message.repeat) {
+          noteReal();
           noteKey(performance.now());
           api.tap(message.side === 'L' ? 'Left' : 'Right');
         }
@@ -279,17 +395,19 @@ if (window.chrome && chrome.webview) {
         if (message.repeat) return;
         keys.add(message.code);
         noteKey(performance.now());
+        noteReal();
         if (opts.keySound !== false) blip('key');
       } else keys.delete(message.code);
-      api.setInput(keys, buttons);
+      pushInput();
     } else if (message.t === 'mouse' && api) {
       buttons.clear();
       if (message.btn & 1) buttons.add(0);
       if (message.btn & 2) buttons.add(2);
       if (message.btn & 4) buttons.add(1);
       if (opts.mouseSound !== false && buttons.size && !pressedMouse) blip('mouse');
+      if (buttons.size && !pressedMouse) noteReal();
       pressedMouse = buttons.size > 0;
-      api.setInput(opts.privacy ? new Set() : keys, buttons);
+      pushInput();
       if (message.nx != null) gaze(message.nx, message.ny, message.dx || 0, message.dy || 0);
     }
   });
@@ -318,7 +436,10 @@ function postFrame() {
 
 const flat = document.getElementById('flat');
 const flatCtx = flat.getContext('2d');
-const FLAT_FUR = { tuxedo: '#151515', orange: '#e9973f', tabby: '#a08a6c', calico: '#f4efe4', white: '#f8f6ef', blue: '#8090a0' };
+const FLAT_FUR = {
+  tuxedo: '#151515', orange: '#e9973f', tabby: '#a08a6c', calico: '#f4efe4', white: '#f8f6ef', blue: '#8090a0',
+  yellow: '#ffdc4a', khaki: '#dcb378', mint: '#c2ecd4', pink: '#ffd1dc',
+};
 function drawFlat() {
   if (!flat || !api || !api.flatPose) return;
   const pose = api.flatPose();
@@ -331,8 +452,11 @@ function drawFlat() {
   g.clearRect(0, 0, w, h);
   const px = p => ({ x: p.x * w, y: p.y * h });
   const head = px(pose.head), left = px(pose.left), right = px(pose.right);
-  const fur = FLAT_FUR[opts.coat] || '#151515';
-  const ink = fur === '#f8f6ef' || fur === '#f4efe4' ? '#8a8676' : '#f4efe4';
+  const isDuck = currentSpecies === 'duck';
+  const fur = isDuck
+    ? (opts.coat === 'blue' ? '#b3d2f2' : (FLAT_FUR[opts.coat] || '#ffdc4a'))
+    : (FLAT_FUR[opts.coat] || '#151515');
+  const ink = isDuck ? '#6b4218' : (fur === '#f8f6ef' || fur === '#f4efe4' ? '#8a8676' : '#f4efe4');
   g.lineJoin = 'round';
   g.lineWidth = 3;
   g.strokeStyle = ink;
@@ -341,10 +465,12 @@ function drawFlat() {
   g.beginPath();
   g.ellipse(body.x, body.y, 46, 34, 0, 0, Math.PI * 2);
   g.fill(); g.stroke();
-  g.beginPath();
-  g.moveTo(body.x - 30, body.y);
-  g.quadraticCurveTo(body.x - 70, body.y - 36, body.x - 54, body.y - 64);
-  g.stroke();
+  if (!isDuck) {
+    g.beginPath();
+    g.moveTo(body.x - 30, body.y);
+    g.quadraticCurveTo(body.x - 70, body.y - 36, body.x - 54, body.y - 64);
+    g.stroke();
+  }
   [left, right].forEach(paw => {
     g.beginPath();
     g.ellipse(paw.x, paw.y, 16, 11, 0, 0, Math.PI * 2);
@@ -353,15 +479,35 @@ function drawFlat() {
   g.beginPath();
   g.arc(head.x, head.y, 28, 0, Math.PI * 2);
   g.fill(); g.stroke();
-  [[-16, -22], [16, -22]].forEach(([dx, dy]) => {
+  if (opts.phones) {
+    g.strokeStyle = '#2c3036';
+    g.lineWidth = 4;
     g.beginPath();
-    g.moveTo(head.x + dx * 0.4, head.y + dy * 0.2);
-    g.lineTo(head.x + dx, head.y + dy);
-    g.lineTo(head.x + dx * 0.15, head.y + dy * 0.35);
-    g.closePath();
+    g.arc(head.x, head.y - 4, 30, Math.PI * 1.05, Math.PI * 1.95);
+    g.stroke();
+    g.strokeStyle = ink;
+    g.lineWidth = 3;
+  }
+  if (isDuck) {
+    [[-5, -28, -9, -37], [0, -29, 0, -40], [5, -28, 9, -36]].forEach(([x0, y0, x1, y1]) => {
+      g.beginPath(); g.moveTo(head.x + x0, head.y + y0); g.lineTo(head.x + x1, head.y + y1); g.stroke();
+    });
+    g.fillStyle = '#f89b30';
+    g.beginPath();
+    g.ellipse(head.x, head.y + 8, 12, 6, 0, 0, Math.PI * 2);
     g.fill(); g.stroke();
-  });
-  g.fillStyle = pose.asleep ? ink : '#f7f3ea';
+    g.fillStyle = pose.asleep ? ink : '#1e1612';
+  } else {
+    [[-16, -22], [16, -22]].forEach(([dx, dy]) => {
+      g.beginPath();
+      g.moveTo(head.x + dx * 0.4, head.y + dy * 0.2);
+      g.lineTo(head.x + dx, head.y + dy);
+      g.lineTo(head.x + dx * 0.15, head.y + dy * 0.35);
+      g.closePath();
+      g.fill(); g.stroke();
+    });
+    g.fillStyle = pose.asleep ? ink : '#f7f3ea';
+  }
   g.beginPath();
   g.arc(head.x - 10, head.y - 2, 4, 0, Math.PI * 2);
   g.arc(head.x + 10, head.y - 2, 4, 0, Math.PI * 2);
@@ -378,15 +524,18 @@ setInterval(() => {
   setPurr(level);
 }, 180);
 
-['key', 'mouse', 'purr'].forEach((name) => {
+['key', 'mouse', 'purr', 'wait', 'error', 'done'].forEach((name) => {
   const audio = new Audio(`sfx/${name}.wav`);
   audio.preload = 'auto';
   if (name === 'purr') audio.loop = true;
   sounds[name] = audio;
 });
 
-(function flatFrame() {
+let flatAt = 0;
+(function flatFrame(t) {
   requestAnimationFrame(flatFrame);
+  if (opts.eco && t - flatAt < 33) return;
+  flatAt = t;
   if (opts.engine === '2d') drawFlat();
   else if (flat && flat.style.display !== 'none') flat.style.display = 'none';
 })();

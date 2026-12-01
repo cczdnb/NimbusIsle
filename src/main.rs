@@ -171,6 +171,8 @@ impl Shell {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
             autostart,
+            desk_paused: yunyu::desk_pet::paused(),
+            elevated: yunyu::desk_pet::self_elevated(),
         });
         diagnostics::startup("初始化通知监听");
         #[cfg(windows)]
@@ -268,10 +270,38 @@ impl Shell {
                         Err(e) => self.app.say(e),
                     }
                 }
+                Event::ToggleDeskPause => {
+                    yunyu::desk_pet::toggle_paused();
+                    self.app.say(if yunyu::desk_pet::paused() { "桌宠已暂停" } else { "桌宠已恢复" });
+                }
+                Event::RestartAdmin => {
+                    if yunyu::desk_pet::self_elevated() {
+                        self.app.say("当前已经是管理员");
+                    } else if yunyu::desk_pet::restart_elevated() {
+                        if let Some(tray) = self.tray.take() { tray.exit_process(); }
+                    } else {
+                        self.app.say("没有完成管理员授权");
+                    }
+                }
+            }
+        }
+        if yunyu::desk_pet::take_admin_restart() {
+            if yunyu::desk_pet::self_elevated() {
+                self.app.say("当前已经是管理员");
+            } else if yunyu::desk_pet::restart_elevated() {
+                if let Some(tray) = self.tray.take() { tray.exit_process(); }
+            } else {
+                self.app.say("没有完成管理员授权");
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart });
+            t.sync(tray::State {
+                pet: self.app.settings.pet,
+                minimal: self.app.settings.minimal,
+                autostart: self.autostart,
+                desk_paused: yunyu::desk_pet::paused(),
+                elevated: yunyu::desk_pet::self_elevated(),
+            });
         }
     }
 
@@ -382,7 +412,10 @@ impl eframe::App for Shell {
             self.guard_notified=true;self.app.opts.fetch_lyrics=false;
             self.app.alert("云屿已暂停音乐功能","检测到资源占用异常，已暂停读取音乐信息和歌词。重启云屿即可恢复；诊断记录在数据目录的 diagnostics 文件夹。",0,false);
         }
-        while let Some(notice)=self.webhook.try_recv(){self.app.webhook_notice(notice);}
+        while let Some(event)=self.webhook.try_recv(){match event{
+            yunyu::webhook::Event::Notice(notice)=>self.app.webhook_notice(notice),
+            yunyu::webhook::Event::Offwork(call)=>{let _=call.reply.send(self.app.apply_offwork(call.command));},
+        }}
         self.media_enabled.store(!guarded,std::sync::atomic::Ordering::Relaxed);
         if self.media_fast_until.is_some_and(|until|Instant::now()>=until){self.media_fast_until=None;}
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
@@ -698,7 +731,8 @@ impl eframe::App for Shell {
                 edge_gap:if self.app.settings.island_shape==yunyu::model::IslandShape::Pill{app::PILL_GAP}else{0.0},
                 monitor, island, show,
             });
-            yunyu::desk_pet::set_mood(self.app.desk_pet_mood());
+            let (source, phase, step) = self.app.desk_pet_session();
+            yunyu::desk_pet::set_session(&source, phase, &step);
             if yunyu::desk_pet::sync(&mut self.app.settings.desk_pet, anchor.as_ref()) { self.app.settings.save(); }
             if show { ctx.request_repaint_after(Duration::from_millis(33)); }
             if self.app.offwork_cover() {
@@ -714,6 +748,7 @@ impl eframe::App for Shell {
         #[cfg(windows)] {
             if let Some(hwnd)=self.native.as_ref().map(|window| window.hwnd().0 as isize) {
                 yunyu::hotkeys::install_native(hwnd, &self.app.settings.hotkeys);
+                yunyu::hotkeys::install_pause_native(hwnd, &self.app.settings.desk_pet.pause_hotkey);
             }
             while let Some(action)=yunyu::hotkeys::poll() {
                 let command=match action {

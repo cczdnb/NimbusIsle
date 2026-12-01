@@ -718,7 +718,7 @@ impl Settings {
                 ("desk_pet_free".into(), u8::from(self.desk_pet.free).to_string()),
                 ("desk_pet_scale".into(), crate::desk_pet::snap_percent(self.desk_pet.scale).to_string()),
                 ("desk_pet_opacity".into(), crate::desk_pet::snap_opacity(self.desk_pet.opacity).to_string()),
-                ("desk_pet_coat".into(), crate::desk_pet::normalize_coat(&self.desk_pet.coat).to_string()),
+                ("desk_pet_coat".into(), crate::desk_pet::normalize_coat_for(&self.desk_pet.species, &self.desk_pet.coat).to_string()),
                 ("desk_pet_layout".into(), if self.desk_pet.layout_104 { "108".into() } else { "65".into() }),
                 ("desk_pet_character".into(), crate::desk_pet::normalize_character(&self.desk_pet.character).to_string()),
                 ("desk_pet_engine".into(), if self.desk_pet.engine == "2d" { "2d".into() } else { "3d".into() }),
@@ -739,6 +739,7 @@ impl Settings {
                 ("desk_pet_species".into(), crate::desk_pet::normalize_species(&self.desk_pet.species).to_string()),
                 ("desk_pet_x".into(), self.desk_pet.x.map(|value| value.to_string()).unwrap_or_default()),
                 ("desk_pet_y".into(), self.desk_pet.y.map(|value| value.to_string()).unwrap_or_default()),
+                ("desk_pet_pause_hotkey".into(), self.desk_pet.pause_hotkey.trim().to_string()),
             ],
         );
     }

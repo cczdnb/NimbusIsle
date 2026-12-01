@@ -2,9 +2,13 @@
 //!
 //! 开关关闭时不创建窗口。打开后是一扇独立的透明置顶窗：贴在岛的内侧，或自由放在桌面上。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::model::Dock;
+
+#[path = "desk_pet_scene.rs"]
+mod scene;
 
 /// 屏幕上的物理像素矩形，右下角不包含在内。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,16 +60,17 @@ pub struct Prefs {
     pub viewer: bool,
     pub key_sound: bool,
     pub mouse_sound: bool,
-    /// `cat`、`duck` 或 `dog`。
+    /// `cat` 或 `duck`。`dog` 先不开放，读到旧值时回到猫。
     pub species: String,
     pub x: Option<i32>,
     pub y: Option<i32>,
+    /// 暂停监听的全局快捷键。空着表示不绑定。暂停本身不写入配置。
+    pub pause_hotkey: String,
 }
 
-pub const SPECIES: [(&str, &str); 3] = [
+pub const SPECIES: [(&str, &str); 2] = [
     ("cat", "猫"),
     ("duck", "鸭"),
-    ("dog", "狗"),
 ];
 
 pub const CHARACTERS: [(&str, &str); 4] = [
@@ -82,6 +87,15 @@ pub const COATS: [(&str, &str); 6] = [
     ("calico", "三花"),
     ("white", "白猫"),
     ("blue", "蓝猫"),
+];
+
+pub const DUCK_COATS: [(&str, &str); 6] = [
+    ("yellow", "小黄鸭"),
+    ("white", "小白鸭"),
+    ("khaki", "焦糖鸭"),
+    ("mint", "薄荷鸭"),
+    ("pink", "樱花鸭"),
+    ("blue", "蓝莓鸭"),
 ];
 
 impl Default for Prefs {
@@ -112,6 +126,7 @@ impl Default for Prefs {
             species: "cat".into(),
             x: None,
             y: None,
+            pause_hotkey: String::new(),
         }
     }
 }
@@ -120,11 +135,12 @@ impl Prefs {
     pub fn normalize(&mut self) {
         self.scale = snap_percent(self.scale);
         self.opacity = snap_opacity(self.opacity);
-        self.species = "cat".into();
-        self.coat = normalize_coat(&self.coat).to_string();
+        self.species = normalize_species(&self.species).to_string();
+        self.coat = normalize_coat_for(&self.species, &self.coat).to_string();
         self.character = normalize_character(&self.character).to_string();
         self.engine = if self.engine == "2d" { "2d".into() } else { "3d".into() };
         self.sleep_mins = self.sleep_mins.clamp(1, 120);
+        self.pause_hotkey = self.pause_hotkey.trim().to_string();
     }
 
     pub fn apply_kv(&mut self, key: &str, value: &str) -> bool {
@@ -154,19 +170,20 @@ impl Prefs {
             "desk_pet_click_through" => self.click_through = value == "1",
             "desk_pet_x" => self.x = value.parse().ok(),
             "desk_pet_y" => self.y = value.parse().ok(),
+            "desk_pet_pause_hotkey" => self.pause_hotkey = value.to_string(),
             _ => return false,
         }
         true
     }
 
-    pub fn kv(&self) -> [(&'static str, String); 25] {
+    pub fn kv(&self) -> [(&'static str, String); 26] {
         let on = |value: bool| if value { "1".to_string() } else { "0".to_string() };
         [
             ("desk_pet", on(self.enabled)),
             ("desk_pet_free", on(self.free)),
             ("desk_pet_scale", snap_percent(self.scale).to_string()),
             ("desk_pet_opacity", snap_opacity(self.opacity).to_string()),
-            ("desk_pet_coat", normalize_coat(&self.coat).to_string()),
+            ("desk_pet_coat", normalize_coat_for(&self.species, &self.coat).to_string()),
             ("desk_pet_layout", if self.layout_104 { "108".into() } else { "65".into() }),
             ("desk_pet_character", normalize_character(&self.character).to_string()),
             ("desk_pet_engine", if self.engine == "2d" { "2d".into() } else { "3d".into() }),
@@ -187,6 +204,7 @@ impl Prefs {
             ("desk_pet_species", normalize_species(&self.species).to_string()),
             ("desk_pet_x", self.x.map(|v| v.to_string()).unwrap_or_default()),
             ("desk_pet_y", self.y.map(|v| v.to_string()).unwrap_or_default()),
+            ("desk_pet_pause_hotkey", self.pause_hotkey.trim().to_string()),
         ]
     }
 }
@@ -196,12 +214,24 @@ pub fn snap_percent(value: u32) -> u32 {
     (((value + 2) / 5) * 5).clamp(10, 150)
 }
 
+pub fn coats_for(species: &str) -> &'static [(&'static str, &'static str)] {
+    if normalize_species(species) == "duck" { &DUCK_COATS } else { &COATS }
+}
+
 pub fn coat_index(id: &str) -> usize {
-    COATS.iter().position(|(coat, _)| *coat == id).unwrap_or(0)
+    coat_index_for("cat", id)
+}
+
+pub fn coat_index_for(species: &str, id: &str) -> usize {
+    coats_for(species).iter().position(|(coat, _)| *coat == id).unwrap_or(0)
 }
 
 pub fn normalize_coat(id: &str) -> &'static str {
-    COATS[coat_index(id)].0
+    normalize_coat_for("cat", id)
+}
+
+pub fn normalize_coat_for(species: &str, id: &str) -> &'static str {
+    coats_for(species)[coat_index_for(species, id)].0
 }
 
 pub fn character_index(id: &str) -> usize {
@@ -222,6 +252,51 @@ pub fn normalize_species(id: &str) -> &'static str {
 
 pub fn snap_opacity(value: u32) -> u32 {
     (((value.clamp(20, 100) + 2) / 5) * 5).clamp(20, 100)
+}
+
+/// 拖向左缘或右缘时判断要不要贴边偷看。四个角和上下边不算。
+/// 窗口探出超过自身宽度的 24%，或者光标贴在边上（8 像素内）且窗口已探出 8%，才算这一侧。
+pub fn detect_peek_edge(cursor_x: i32, cursor_y: i32, win_x: i32, win_w: i32, monitor: Px) -> &'static str {
+    let wx = monitor.left;
+    let wy = monitor.top;
+    let wr = monitor.right;
+    let wb = monitor.bottom;
+    let left_push = wx - win_x;
+    let right_push = (win_x + win_w) - wr;
+    let deep = ((win_w as f64) * 0.24).round() as i32;
+    let mild = ((win_w as f64) * 0.08).round() as i32;
+    let corner = 120;
+    let near_left = cursor_x - wx < corner;
+    let near_right = wr - cursor_x < corner;
+    let near_top = cursor_y - wy < corner;
+    let near_bottom = wb - cursor_y < corner;
+    if (near_left || near_right) && (near_top || near_bottom) {
+        return "none";
+    }
+    if (cursor_x <= wx + 8 && left_push >= mild) || left_push >= deep {
+        return "left";
+    }
+    if (cursor_x >= wr - 8 && right_push >= mild) || right_push >= deep {
+        return "right";
+    }
+    "none"
+}
+
+/// 松手后窗口整扇贴住这一侧，上下位置保持，并且仍在这块屏幕里面。
+pub fn snap_peek_window(edge: &str, pos_y: i32, win_w: i32, win_h: i32, monitor: Px) -> Option<(i32, i32)> {
+    let max_y = (monitor.bottom - win_h).max(monitor.top);
+    let y = pos_y.clamp(monitor.top, max_y);
+    match edge {
+        "left" => Some((monitor.left, y)),
+        "right" => Some((monitor.right - win_w, y)),
+        _ => None,
+    }
+}
+
+/// 拖动时窗口跟着光标走，可以越过屏幕接缝，也可以从整台桌面的外缘再探出一整窗。
+pub fn loose_drag(x: i32, y: i32, size: (i32, i32), screen: Px) -> (i32, i32) {
+    let max_y = (screen.bottom - size.1).max(screen.top);
+    (x.clamp(screen.left - size.0, screen.right), y.clamp(screen.top, max_y))
 }
 
 /// 自由放置可以再探出一截，屏幕里至少留 `sliver` 像素的内容。
@@ -254,6 +329,54 @@ pub fn set_mood(mood: &str) {
 
 pub fn mood_now() -> String {
     MOOD.lock().map(|slot| slot.clone()).unwrap_or_default()
+}
+
+static PAUSED: AtomicBool = AtomicBool::new(false);
+static ADMIN_RESTART: AtomicBool = AtomicBool::new(false);
+static ACT: std::sync::LazyLock<Mutex<(scene::PerformanceLatch, scene::Performance)>> = std::sync::LazyLock::new(|| Mutex::new((scene::PerformanceLatch::default(), scene::Performance::Idle)));
+
+pub fn paused() -> bool { PAUSED.load(Ordering::Relaxed) }
+
+pub fn set_paused(paused: bool) { PAUSED.store(paused, Ordering::Relaxed); }
+
+pub fn toggle_paused() { PAUSED.fetch_xor(true, Ordering::Relaxed); }
+
+pub fn request_admin_restart() { ADMIN_RESTART.store(true, Ordering::Relaxed); }
+
+pub fn take_admin_restart() -> bool { ADMIN_RESTART.swap(false, Ordering::Relaxed) }
+
+/// 把会话页第一行收成猫这一帧要演的动作。完成和报错过一会儿就收回，岛上的列表不动。
+pub fn set_session(source: &str, phase: &str, step: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_millis() as u64).unwrap_or(0);
+    if let Ok(mut slot) = ACT.lock() {
+        let next = scene::present(&mut slot.0, now, source, phase, step);
+        if slot.1 != next { slot.1 = next; }
+    }
+}
+
+pub fn act_now() -> scene::Performance {
+    ACT.lock().map(|slot| slot.1.clone()).unwrap_or(scene::Performance::Idle)
+}
+
+pub fn self_elevated() -> bool {
+    #[cfg(windows)]
+    { host::self_elevated() }
+    #[cfg(not(windows))]
+    { false }
+}
+
+pub fn restart_elevated() -> bool {
+    #[cfg(windows)]
+    { host::restart_elevated() }
+    #[cfg(not(windows))]
+    { false }
+}
+
+pub fn stage_now() -> (bool, bool, String) {
+    #[cfg(windows)]
+    { host::stage_now() }
+    #[cfg(not(windows))]
+    { (false, false, String::new()) }
 }
 
 /// 逻辑像素。40% 的 65% 键盘是 264×192，用来贴在 30 像素高的药丸旁边。
@@ -353,7 +476,7 @@ pub fn docked_origin(island: Px, size: (i32, i32), content: Content, monitor: Px
 }
 
 /// 算出这一帧窗口的物理位置。自由放置第一次出现时，把当时贴岛的位置记下来。
-pub fn place(prefs: &mut Prefs, anchor: &Anchor, content: Content) -> (i32, i32, i32, i32, bool) {
+pub fn place(prefs: &mut Prefs, anchor: &Anchor, content: Content, free_monitor: Px) -> (i32, i32, i32, i32, bool) {
     let ppp = if anchor.ppp.is_finite() && anchor.ppp > 0.0 { anchor.ppp } else { 1.0 };
     let logical = logical_size(prefs.layout_104, prefs.scale);
     let size = ((logical.0 * ppp).round() as i32, (logical.1 * ppp).round() as i32);
@@ -370,9 +493,9 @@ pub fn place(prefs: &mut Prefs, anchor: &Anchor, content: Content) -> (i32, i32,
         }
         let stored = (prefs.x.unwrap_or(docked.0), prefs.y.unwrap_or(docked.1));
         let clamped = if prefs.edge_peek {
-            peek_window(stored.0, stored.1, size, content, anchor.monitor, 36)
+            clamp_window(stored.0, stored.1, size, content, free_monitor)
         } else {
-            settle_window(stored.0, stored.1, size, content, anchor.monitor)
+            settle_window(stored.0, stored.1, size, content, free_monitor)
         };
         if prefs.x != Some(clamped.0) || prefs.y != Some(clamped.1) {
             prefs.x = Some(clamped.0);
@@ -573,7 +696,7 @@ mod tests {
     #[test]
     fn top_dock_puts_the_cat_on_the_left_and_flips_at_the_screen_edge() {
         let mut prefs = Prefs::default();
-        let (x, y, w, h, changed) = place(&mut prefs, &anchor(Dock::Top), Content::full());
+        let (x, y, w, h, changed) = place(&mut prefs, &anchor(Dock::Top), Content::full(), monitor());
         let island = pill_px((800, 0), 1.0, Dock::Top, (640.0, 270.0), (163.0, 30.0), 6.0);
         assert!(!changed && !prefs.free);
         assert_eq!((w, h), (264, 192));
@@ -581,7 +704,7 @@ mod tests {
         assert_eq!(y, island.top);
         let mut edge = anchor(Dock::Top);
         edge.origin = (0, 0);
-        let (x, _, w, _, _) = place(&mut Prefs::default(), &edge, Content::full());
+        let (x, _, w, _, _) = place(&mut Prefs::default(), &edge, Content::full(), monitor());
         let island = pill_px((0, 0), 1.0, Dock::Top, (640.0, 270.0), (163.0, 30.0), 6.0);
         assert!(x >= island.right, "左侧放不下时应改到岛的右侧，实际 {x}");
         assert_eq!(x, island.right + 8);
@@ -591,11 +714,11 @@ mod tests {
     #[test]
     fn free_placement_pins_once_then_stays_put() {
         let mut prefs = Prefs { free: true, ..Prefs::default() };
-        let first = place(&mut prefs, &anchor(Dock::Top), Content::full());
+        let first = place(&mut prefs, &anchor(Dock::Top), Content::full(), monitor());
         assert!(first.4 && prefs.x == Some(first.0) && prefs.y == Some(first.1));
         let mut moved = anchor(Dock::Top);
         moved.origin = (1200, 0);
-        let second = place(&mut prefs, &moved, Content::full());
+        let second = place(&mut prefs, &moved, Content::full(), monitor());
         assert!(!second.4);
         assert_eq!((second.0, second.1), (first.0, first.1));
     }
@@ -623,6 +746,24 @@ mod tests {
     }
 
     #[test]
+    fn species_keeps_duck_coats_and_drops_dog() {
+        assert_eq!(normalize_species("duck"), "duck");
+        assert_eq!(normalize_species("dog"), "cat");
+        assert_eq!(normalize_coat_for("duck", "khaki"), "khaki");
+        assert_eq!(normalize_coat_for("duck", "tuxedo"), "yellow");
+        assert_eq!(normalize_coat_for("cat", "yellow"), "tuxedo");
+        let mut prefs = Prefs { species: "duck".into(), coat: "mint".into(), ..Prefs::default() };
+        let saved = prefs.kv();
+        let mut loaded = Prefs::default();
+        for (key, value) in saved { assert!(loaded.apply_kv(key, &value)); }
+        loaded.normalize();
+        assert_eq!((loaded.species.as_str(), loaded.coat.as_str()), ("duck", "mint"));
+        loaded.species = "dog".into();
+        loaded.normalize();
+        assert_eq!((loaded.species.as_str(), loaded.coat.as_str()), ("cat", "tuxedo"));
+    }
+
+    #[test]
     fn overlapping_head_still_drags_from_the_body_and_regions_parse() {
         let regions = [[0.39, 0.16, 0.22, 0.31], [0.37, 0.23, 0.26, 0.50], [0.33, 0.68, 0.43, 0.17]];
         assert!(can_drag(&regions, 0.45, 0.40), "头和身体重叠的胸口应能拖");
@@ -646,7 +787,7 @@ mod tests {
     fn content_can_sit_on_the_screen_edge_while_the_margin_hangs_off() {
         let content = Content { x: 0.25, y: 0.2, w: 0.5, h: 0.6 };
         let mut prefs = Prefs { free: true, edge_peek: false, x: Some(1920 - 264), y: Some(0), ..Prefs::default() };
-        let (x, y, w, h, changed) = place(&mut prefs, &anchor(Dock::Top), content);
+        let (x, y, w, h, changed) = place(&mut prefs, &anchor(Dock::Top), content, monitor());
         let right = x + ((content.x + content.w) * w as f64).round() as i32;
         let top = y + (content.y * h as f64).round() as i32;
         assert!(changed);
@@ -654,7 +795,7 @@ mod tests {
         assert_eq!(top, 0, "猫的上沿应贴住屏幕");
         assert!(x + w > 1920, "透明边可以探出屏幕");
         let island = pill_px((800, 0), 1.0, Dock::Top, (640.0, 270.0), (163.0, 30.0), 6.0);
-        let (docked, _, width, _, _) = place(&mut Prefs::default(), &anchor(Dock::Top), content);
+        let (docked, _, width, _, _) = place(&mut Prefs::default(), &anchor(Dock::Top), content, monitor());
         let edge = docked + ((content.x + content.w) * width as f64).round() as i32;
         assert_eq!(edge + 8, island.left, "贴岛的缝算到内容边缘");
     }
@@ -667,6 +808,20 @@ mod tests {
         assert_eq!(tucked.0 + 264, 36, "探出后屏幕里应只留 36 像素");
         assert_eq!(veiled_key("KeyA", true), "");
         assert_eq!(veiled_key("KeyA", false), "KeyA");
+    }
+
+    #[test]
+    fn peek_detects_a_deep_side_push_and_snaps_the_window_flush() {
+        let screen = Px { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let win_w = 400;
+        assert_eq!(detect_peek_edge(200, 500, -100, win_w, screen), "left");
+        assert_eq!(detect_peek_edge(1700, 500, 1620, win_w, screen), "right");
+        assert_eq!(detect_peek_edge(40, 40, -20, win_w, screen), "none", "角上不算");
+        assert_eq!(detect_peek_edge(960, 20, 700, win_w, screen), "none", "上边不算");
+        assert_eq!(detect_peek_edge(8, 500, -40, win_w, screen), "left", "光标贴边并且窗口探出 8%");
+        assert_eq!(snap_peek_window("left", 300, win_w, 280, screen), Some((0, 300)));
+        assert_eq!(snap_peek_window("right", 900, win_w, 280, screen), Some((1520, 800)));
+        assert_eq!(snap_peek_window("none", 300, win_w, 280, screen), None);
     }
 
     #[test]
