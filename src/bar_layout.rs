@@ -101,12 +101,12 @@ impl Layout {
     }
     pub fn balance_tail(&mut self,position:usize,extra:f32){self.widen(quota_slot(position),extra);}
     pub fn widen_clock(&mut self, extra:f32) {self.widen(CLOCK,extra);}
-    /// 在某个槽右侧空出 extra，后面的项让开，总宽增加。
+    /// 在某个槽右侧空出 extra，两侧对称让开并记入总宽，保持左右留白一致。
     pub fn insert_after(&mut self, slot: usize, extra: f32) {
         if extra <= 0.0 { return; }
         let Some(center) = self.x.get(slot).copied().flatten() else { return; };
         for x in self.x.iter_mut().flatten() {
-            if *x > center { *x += extra; }
+            *x += if *x > center { extra / 2.0 } else { -extra / 2.0 };
         }
         self.width += extra;
     }
@@ -361,6 +361,25 @@ mod tests {
         layout.reorder(&order);
         let left=layout.x.iter().flatten().copied().fold(f32::INFINITY,f32::min);
         assert!((layout.x[OFFWORK].unwrap()-left).abs()<0.01);
+    }
+    #[test]
+    fn insert_after_keeps_outer_margins_centered(){
+        let order=[BATTERY,QUOTA,CPU,MEM,PET,CLOCK,OFFWORK,WEATHER,FOCUS,REMOTE_TODO,MUSIC,SESSION];
+        let mut layout=Layout::new(false,2,false,false,false,true,true,false,true,true,false,true);
+        layout.reorder(&order);
+        layout.widen_clock(24.0);
+        let clock_before=layout.x[CLOCK].unwrap();
+        let offwork_before=layout.x[OFFWORK].unwrap();
+        let width_before=layout.width;
+        layout.insert_after(CLOCK,68.0);
+        assert!((layout.width-(width_before+68.0)).abs()<0.01);
+        assert!((layout.x[OFFWORK].unwrap()-layout.x[CLOCK].unwrap()-(offwork_before-clock_before+68.0)).abs()<0.01,"插入后相邻项间距应增加 extra");
+        let mut boxes:Vec<_>=layout.x.iter().enumerate().filter_map(|(i,x)|x.map(|x|(x-layout.widths[i]/2.0,x+layout.widths[i]/2.0))).collect();
+        boxes.sort_by(|a,b|a.0.total_cmp(&b.0));
+        let left_margin=boxes.first().unwrap().0-(-layout.width/2.0);
+        let right_margin=layout.width/2.0-boxes.last().unwrap().1;
+        assert!((left_margin-16.0).abs()<0.5,"左侧留白应保持对称：{left_margin}");
+        assert!((right_margin-16.0).abs()<0.5,"右侧留白应保持对称：{right_margin}");
     }
     #[test]
     fn countdown_grows_the_bar_until_the_screen_cap(){

@@ -1977,6 +1977,29 @@ impl App {
         (row.id.clone(), row.source.name().to_string(), phase, row.step.clone())
     }
 
+    pub fn desk_pet_activity(&self) -> crate::desk_pet::Activity {
+        let music = self.media.is_music() && self.media.playing;
+        let track = if music { format!("{}|{}", self.media.title, self.media.artist) } else { String::new() };
+        let offwork = match self.offwork_phase() {
+            crate::offwork::Phase::Counting { remain, .. } if remain > 0 && remain <= 60 => "finale",
+            crate::offwork::Phase::Counting { remain, .. } if remain > 60 && remain <= 900 => "soon",
+            _ => "",
+        };
+        let focus = if self.pomo.running && self.pomo.phase == Phase::Focus {
+            "work"
+        } else if self.pomo.running {
+            "rest"
+        } else {
+            ""
+        };
+        let health = match self.notice.as_ref().map(|a| a.title.as_str()) {
+            Some("喝水时间到了") => "drink",
+            Some(SIT_TITLE) => "stand",
+            _ => "",
+        };
+        crate::desk_pet::Activity { music, track, offwork, focus, health }
+    }
+
     pub(crate) fn session_mark_visible(&self) -> bool {
         self.module_on(SESSION_PAGE) && !self.sessions.rows.is_empty()
     }
@@ -2138,13 +2161,14 @@ impl App {
         self.update_media(env,&ctx);
         let bell=self.t<self.notification_bell_until&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
-        let show_music_slot=self.media.is_music()&&!bell&&!self.auto_now_playing();
+        let show_music_slot=self.media.is_music()&&self.media.playing&&!bell&&!self.auto_now_playing();
         // 会话不占常驻行，挂在右侧通知上，避免把顶行撑宽后歌词对不齐。
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),show_music_slot,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some(),self.nudge_icon_visible(),self.settings.show_cpu,self.settings.show_mem,false,self.offwork_live());
         layout.reorder(&self.settings.resident_order);
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         if self.settings.clock_period!=0 { layout.widen_clock(40.0); }
         if self.settings.clock_seconds { layout.widen_clock(24.0); }
+        if !self.settings.show_clock {layout.hide_clock();}
         if let Some(label)=crate::countdown::island_label(&self.settings.countdowns, chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").unwrap_or_else(|_|chrono::Local::now().date_naive())) {
             if layout.x[bar::CLOCK].is_some() {
                 let width=ui.ctx().fonts(|fonts| fonts.layout_no_wrap(label, theme::font(12.5, W::Semibold), theme::WHITE).mesh_bounds.width()).ceil()+12.0;
@@ -2155,7 +2179,6 @@ impl App {
         if self.nudge_icon_visible() && self.todo_sync.pending_nudges().len() >= 10 {
             layout.widen(bar::REMOTE_TODO, 6.0);
         }
-        if !self.settings.show_clock {layout.hide_clock();}
         // 倒计时和其它常驻项一起算进宽度。只有整排超过屏幕能放下的上限，才从内存、CPU 开始收。
         layout.fit_within(Self::island_width_cap());
         if self.pet_enabled() {

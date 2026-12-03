@@ -216,6 +216,7 @@ pub(super) fn sync(prefs: &mut Prefs, anchor: Option<&Anchor>) -> bool {
 
 fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: bool) -> String {
     let act = super::act_now();
+    let activity = super::activity_now();
     let (phones, eco, hint) = stage_now();
     serde_json::json!({
         "t": "opt",
@@ -247,6 +248,11 @@ fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: boo
         "peek": peek,
         "peekPreview": preview,
         "peekHover": hover,
+        "music": activity.music,
+        "musicTrack": activity.track,
+        "offwork": activity.offwork,
+        "focus": activity.focus,
+        "health": activity.health,
     }).to_string()
 }
 

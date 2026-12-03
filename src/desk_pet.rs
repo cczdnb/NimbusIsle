@@ -335,6 +335,27 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 static ADMIN_RESTART: AtomicBool = AtomicBool::new(false);
 static ACT: std::sync::LazyLock<Mutex<(scene::PerformanceLatch, scene::Performance)>> = std::sync::LazyLock::new(|| Mutex::new((scene::PerformanceLatch::default(), scene::Performance::Idle)));
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    pub music: bool,
+    pub track: String,
+    pub offwork: &'static str,
+    pub focus: &'static str,
+    pub health: &'static str,
+}
+
+static ACTIVITY: std::sync::LazyLock<Mutex<Activity>> = std::sync::LazyLock::new(|| Mutex::new(Activity::default()));
+
+pub fn set_activity(next: Activity) {
+    if let Ok(mut slot) = ACTIVITY.lock() {
+        if *slot != next { *slot = next; }
+    }
+}
+
+pub fn activity_now() -> Activity {
+    ACTIVITY.lock().map(|slot| slot.clone()).unwrap_or_default()
+}
+
 pub fn paused() -> bool { PAUSED.load(Ordering::Relaxed) }
 
 pub fn set_paused(paused: bool) { PAUSED.store(paused, Ordering::Relaxed); }

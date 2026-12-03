@@ -733,6 +733,7 @@ impl eframe::App for Shell {
             });
             let (id, source, phase, step) = self.app.desk_pet_session();
             yunyu::desk_pet::set_session(&id, &source, phase, &step);
+            yunyu::desk_pet::set_activity(self.app.desk_pet_activity());
             if yunyu::desk_pet::sync(&mut self.app.settings.desk_pet, anchor.as_ref()) { self.app.settings.save(); }
             if show { ctx.request_repaint_after(Duration::from_millis(33)); }
             if self.app.offwork_cover() {

@@ -14,7 +14,8 @@ function blip(name) {
   audio.currentTime = 0;
   audio.play().catch(() => {});
 }
-let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '', act: '', actText: '', eco: false, phones: false, hint: '' };
+let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '', act: '', actText: '', eco: false, phones: false, hint: '', music: false, musicTrack: '', offwork: '', focus: '', health: '' };
+let prevFocus = '', restBubbleUntil = 0, restBubbleTimer = 0;
 let appliedLayout = '65';
 const mood = {
   enabled: true, annoy: 0, cross: false, crossSince: 0, lastPoke: -1e15,
@@ -234,7 +235,20 @@ function apply(message) {
     peek: opts.peek || 'none',
     peekPreview: opts.peekPreview || 'none',
     peekHover: !!opts.peekHover,
+    music: !!opts.music,
+    musicTrack: opts.musicTrack || '',
+    offwork: opts.offwork || '',
+    focus: opts.focus || '',
+    health: opts.health || '',
   });
+  if (opts.focus === 'rest' && prevFocus !== 'rest') {
+    restBubbleUntil = performance.now() + 6000;
+    if (restBubbleTimer) clearTimeout(restBubbleTimer);
+    restBubbleTimer = setTimeout(() => { restBubbleTimer = 0; showBubble(); }, 6100);
+  } else if (opts.focus !== 'rest' && restBubbleUntil) {
+    restBubbleUntil = 0;
+  }
+  prevFocus = opts.focus || '';
   showBubble();
   driveAct();
   const layout = (opts.layout === '108' || opts.layout === '104') ? '108' : '65';
@@ -260,11 +274,37 @@ function hiddenAct() {
   return !!(opts.privacy || opts.veil);
 }
 
+function positionBubble() {
+  if (!bubble || bubble.hidden) return;
+  const anchor = api && api.bubbleAnchor ? api.bubbleAnchor() : null;
+  if (anchor && anchor.peek === 'right') {
+    bubble.style.left = 'auto';
+    bubble.style.right = '10px';
+    bubble.style.top = Math.max(8, Math.round(anchor.y - 54)) + 'px';
+    bubble.style.transform = 'none';
+  } else if (anchor && anchor.peek === 'left') {
+    bubble.style.right = 'auto';
+    bubble.style.left = '10px';
+    bubble.style.top = Math.max(8, Math.round(anchor.y - 54)) + 'px';
+    bubble.style.transform = 'none';
+  } else {
+    bubble.style.left = '50%';
+    bubble.style.right = 'auto';
+    bubble.style.top = '8px';
+    bubble.style.transform = 'translateX(-50%)';
+  }
+}
+
 function showBubble() {
   if (!bubble) return;
-  const text = hiddenAct() ? '' : (opts.actText || opts.hint || '');
+  const extra = opts.offwork === 'finale' ? '快下班啦！'
+    : opts.health === 'drink' ? '喝口水吧'
+    : opts.health === 'stand' ? '起来活动下'
+    : (performance.now() < restBubbleUntil ? '休息一下' : '');
+  const text = hiddenAct() ? '' : (opts.actText || opts.hint || extra);
   bubble.hidden = !text;
   bubble.textContent = text;
+  if (text) positionBubble();
 }
 
 function pushInput() {
@@ -536,6 +576,7 @@ let flatAt = 0;
   requestAnimationFrame(flatFrame);
   if (opts.eco && t - flatAt < 33) return;
   flatAt = t;
+  positionBubble();
   if (opts.engine === '2d') drawFlat();
   else if (flat && flat.style.display !== 'none') flat.style.display = 'none';
 })();

@@ -282,6 +282,9 @@ const markR = mouseLetter('R', -0.09);
 mouseGroup.traverse(o => { o.frustumCulled = false; });
 const BTN = { left: new THREE.Color('#d4f044'), leftIdle: new THREE.Color('#fafaf7'), right: new THREE.Color('#ff7b3b'), rightIdle: new THREE.Color('#fafaf7'), mid: new THREE.Color('#92ba12'), midIdle: new THREE.Color('#6b6f78') };
 let viewer = false, viewerSpin = 0, veil = false, agentMood = '';
+let musicPlaying = false, musicTrack = '', offworkMode = '', focusMode = '', healthMode = '';
+let nextNoteAt = 0, notes = [], nextSparkAt = 0, sparks = [], nextSpinAt = 0;
+let lastHeadTap = -1e9, teaseDir = 0, teaseFlips = 0, teaseSince = 0;
 let peekEdge = 'none', peekPreview = 'none', peekShown = 'left', peekHoverWanted = false, peekAmt = 0, peekVel = 0, peekHover = 0, peekHoverVel = 0;
 const peekMat = new THREE.Matrix4();
 function springTo(value, vel, goal, dt) {
@@ -300,9 +303,10 @@ function frustumEdgeX(targetNdcX, worldY, worldZ) {
 function placePeekCat(peekP) {
   hindFeet.forEach(g => { g.visible = peekP < 0.3; });
   tail.visible = peekP < 0.55;
-  if (peekP < 0.004) {
+  if (peekP <= 0.004) {
     cat.rotation.z = 0;
     cat.position.set(0, 0, 0.08);
+    cat.updateMatrixWorld(true);
     return 0;
   }
   const sign = peekShown === 'left' ? -1 : 1;
@@ -312,7 +316,7 @@ function placePeekCat(peekP) {
   head.getWorldPosition(keyWorld);
   const border = frustumEdgeX(sign, keyWorld.y, keyWorld.z);
   if (Number.isFinite(border) && Number.isFinite(keyWorld.x)) {
-    cat.position.x += border - sign * (0.62 + peekHover * 0.15) - keyWorld.x;
+    cat.position.x += (border - sign * (0.62 + peekHover * 0.15) - keyWorld.x) * peekP;
   }
   cat.updateMatrixWorld(true);
   return sign;
@@ -608,7 +612,7 @@ function keyUp(code) {
   if (![...S.down.values()].includes(side)) paws[side].held = 0;
   const c = S.chips.find(c => c.code === code && !c.gone); if (c) c.gone = performance.now();
 }
-function addChip(k) { const el = document.createElement('div'); el.className = 'chip'; el.textContent = k.label; stageEl.appendChild(el); S.chips.push({ el, k, code: k.code, born: performance.now(), gone: 0 }); }
+function addChip(k) { if (peekAmt > 0.2) return; const el = document.createElement('div'); el.className = 'chip'; el.textContent = k.label; stageEl.appendChild(el); S.chips.push({ el, k, code: k.code, born: performance.now(), gone: 0 }); }
 
 /* ---------- click-through hit regions ---------- */
 // Hand-added on top of the generated file: the app toggles window click-through from these
@@ -631,13 +635,36 @@ const stopDemo = () => { if (!demo) return; demo = false; $('btnDemo').textConte
 let lastPointer = null;
 on('pointermove', e => { const r = stageEl.getBoundingClientRect(); S.pointer = { x: (e.clientX - r.left) / r.width * 2 - 1, y: (e.clientY - r.top) / r.height * 2 - 1 };
   if (e.pointerType === 'touch') return;
-  if (lastPointer) { const dx = e.clientX - lastPointer.x, dy = e.clientY - lastPointer.y; if (Math.abs(dx) + Math.abs(dy) > 2) { const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + dx * 0.004, -0.16, 0.16); S.wigZ = clamp(S.wigZ + dy * 0.004, -0.12, 0.12); } }
+  if (lastPointer) {
+    const dx = e.clientX - lastPointer.x, dy = e.clientY - lastPointer.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) {
+      const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + dx * 0.004, -0.16, 0.16); S.wigZ = clamp(S.wigZ + dy * 0.004, -0.12, 0.12);
+      if (Math.abs(dx) > 6 && S.pointer.y > -0.45 && S.pointer.y < 0.7 && !S.pet && peekAmt < 0.05 && t - S.lastKey > 900) {
+        const dir = dx > 0 ? 1 : -1;
+        if (t - teaseSince > 900) { teaseFlips = 0; teaseDir = dir; teaseSince = t; }
+        else if (dir !== teaseDir) {
+          teaseDir = dir; teaseFlips += 1; teaseSince = t;
+          if (teaseFlips >= 3 && S.act !== 'pounce') { teaseFlips = 0; S.act = 'pounce'; S.actUntil = t + 1150; S.nextAct = t + 4500; }
+        }
+      }
+    }
+  }
   lastPointer = { x: e.clientX, y: e.clientY }; });
 // Only a press on the head is a pet: the eyes arch shut and the head leans into the hand for as long as it is held.
 const petRay = new THREE.Raycaster(), petAt = new THREE.Vector2();
 const onHeadAt = e => { if (!stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return 0; const r = renderer.domElement.getBoundingClientRect(); petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1)); petRay.setFromCamera(petAt, camera);
   if (!petRay.intersectObject(head, true).length) return 0; proj.setFromMatrixPosition(head.matrixWorld).project(camera); return petAt.x > proj.x ? -1 : 1; };
-on('pointerdown', e => { if (e.button !== 0) return; const t = performance.now(), side = onHeadAt(e); if (side) { wake(t); S.pet = true; S.petSide = side; S.happyUntil = 1e15; return; }
+const onTailAt = e => { if (!tail.visible || !stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return false; const r = renderer.domElement.getBoundingClientRect(); petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1)); petRay.setFromCamera(petAt, camera); return petRay.intersectObject(tail, true).length > 0; };
+on('pointerdown', e => {
+  if (e.button !== 0) return;
+  const t = performance.now(), side = onHeadAt(e);
+  if (side) {
+    wake(t);
+    if (t - lastHeadTap < 360) { S.spinning = true; S.spin = 0; S.bounceAt = t; S.happyUntil = t + 1600; lastHeadTap = -1e9; }
+    else lastHeadTap = t;
+    S.pet = true; S.petSide = side; S.happyUntil = 1e15; return;
+  }
+  if (onTailAt(e)) { wake(t); S.wantTail = true; S.bounceAt = t; S.act = 'lookR'; S.actUntil = t + 750; }
 });
 on('pointerout', e => { /* keep the last global cursor position for gaze tracking */ });
 const endPet = () => { if (S.pet) { S.pet = false; S.happyUntil = performance.now() + 900; } };
@@ -686,7 +713,7 @@ function frame() {
   S.thump *= Math.exp(-dt * 13);
 
   if (dead) return;
-  { const now = performance.now(); const peekBusy = peekGoal > 0 || peekAmt > 0.01 || Math.abs(peekVel) > 0.02; if (!peekBusy && now - Math.max(S.lastKey, S.lastMouse, S.wokeAt || 0) > 2500 && !S.pet && now >= S.happyUntil && !window.yunyuBusy && (idleTick = (idleTick + 1) % (asleep ? 4 : 2))) { raf = requestAnimationFrame(frame); return; } }   // [7paws] idle: half rate; asleep: quarter rate
+  { const now = performance.now(); const peekBusy = peekGoal > 0 || peekAmt > 0.01 || Math.abs(peekVel) > 0.02; const liveMood = musicPlaying || !!offworkMode || !!healthMode; if (!peekBusy && !liveMood && now - Math.max(S.lastKey, S.lastMouse, S.wokeAt || 0) > 2500 && !S.pet && now >= S.happyUntil && !window.yunyuBusy && (idleTick = (idleTick + 1) % (asleep ? 4 : 2))) { raf = requestAnimationFrame(frame); return; } }   // [7paws] idle: half rate; asleep: quarter rate
   const w = stageEl.clientWidth, h = stageEl.clientHeight; if (!w || !h) { raf = requestAnimationFrame(frame); return; }
   zzz.style.fontSize = (w * 0.063) + 'px';
   if (renderer.domElement.width !== Math.round(w * renderer.getPixelRatio()) || renderer.domElement.height !== Math.round(h * renderer.getPixelRatio())) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.fov = w / h < 1 ? 38 : 31; camera.updateProjectionMatrix(); }
@@ -697,14 +724,26 @@ function frame() {
   camera.position.set(Math.sin(spin) * CAM.z, CAM.y, Math.cos(spin) * CAM.z + (1 - Math.cos(spin)) * LOOK.z); camera.lookAt(LOOK);
 
   // keys
-  const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = 0.015 - jolt - peekP * 1.65;
-  board.visible = showKeyboard && peekP < 0.85;
-  mouseGroup.position.y -= peekP * 1.65;
-  mouseGroup.visible = showMouse && peekP < 0.85;
+  const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = 0.015 - jolt - peekP * 2.4;
+  board.visible = showKeyboard && peekP < 0.45;
+  mouseGroup.position.y -= peekP * 2.4;
+  mouseGroup.visible = showMouse && peekP < 0.45;
   keys.forEach(k => { if (!k.down && k.glow > 0) k.glow = Math.max(0, k.glow - dt * 5); k.mesh.position.y = k.restY - (k.down ? 0.016 : 0); k.side.material.color.copy(k.sideBase).lerp(hitColor, k.glow); k.top.material.color.copy(k.topBase).lerp(hitColor, k.glow); });
 
   // body
-  S.phase += dt * (asleep ? 0.9 : 1.7 + Math.min(1.4, S.rate * 0.14));
+  const grooving = musicPlaying && !asleep && peekP < 0.05 && !veil && !reduceMotion;
+  const offworkSoon = offworkMode === 'soon' && !asleep && !reduceMotion;
+  const celebrating = offworkMode === 'finale' && !asleep && !reduceMotion;
+  if (celebrating && peekP < 0.05 && !S.spinning && t > nextSpinAt) {
+    S.spinning = true; S.spin = 0; nextSpinAt = t + 6500;
+  }
+  const beat = t / 260;
+  const grooveBob = grooving ? Math.abs(Math.sin(beat)) * 0.028 : 0;
+  const hopWave = celebrating ? Math.sin(t / 105) : 0;
+  const celebrateJump = celebrating && peekP < 0.05 ? Math.max(0, hopWave) * 0.42 : 0;
+  const celebrateSquash = celebrating && hopWave < 0 ? -hopWave * 0.14 : 0;
+  const soonBob = offworkSoon && peekP < 0.05 ? Math.abs(Math.sin(t / 180)) * 0.045 : 0;
+  S.phase += dt * (asleep ? 0.9 : (celebrating ? 3.4 : offworkSoon ? 2.8 : grooving ? 2.6 : 1.7) + Math.min(1.4, S.rate * 0.14));
   const breath = reduceMotion ? 0 : Math.sin(S.phase), bounceE = (t - S.bounceAt) / 420, bounce = bounceE < 1 ? Math.sin(Math.PI * bounceE) : 0;
   const reach = (paws.L.pos.z > 0.86 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.86 ? paws.R.pos.x - REST.R.x : 0);
   if (S.wantTail) { S.wantTail = false; S.act = 'tail'; S.actUntil = t + 700; }
@@ -713,39 +752,60 @@ function frame() {
   if (pouncing && actLeft <= 520 && !S.pounced) { S.pounced = true; S.bounceAt = t; } if (!pouncing) S.pounced = false;
   S.loaf = 0; S.low = (S.low || 0) + ((stretching ? 1 : crouch ? 0.55 : 0) - (S.low || 0)) * ease(crouch ? 9 : 5);
   const loaf = S.loaf, squat = 1 - 0.4 * loaf - 0.16 * S.low;       // asleep the cat settles down into a loaf; a stretch dips the chest
-  torso.scale.set(P.bodyW * (1 + 0.14 * loaf + breath * (0.012 + 0.012 * loaf) - bounce * 0.03), P.bodyH * squat * (1 + breath * 0.012 + bounce * 0.05 - S.thump * (0.012 + 0.02 * fast)), 1 + 0.1 * loaf + breath * 0.02);
+  torso.scale.set(
+    P.bodyW * (1 + 0.14 * loaf + breath * (0.012 + 0.012 * loaf) - bounce * 0.03 + celebrateSquash * 0.8 - celebrateJump * 0.18),
+    P.bodyH * squat * (1 + breath * 0.012 + bounce * 0.05 + grooveBob * 0.6 + soonBob * 0.8 + celebrateJump * 0.28 - celebrateSquash * 0.9 - S.thump * (0.012 + 0.02 * fast)),
+    1 + 0.1 * loaf + breath * 0.02 + celebrateSquash * 0.5
+  );
   // The body leans toward what the paws are doing, so the arms keep their length instead of stretching.
   let farZ = 0; for (const sd of ['L', 'R']) { const q = paws[sd]; if (q.held || t - q.tapAt < 260) farZ = Math.max(farZ, q.to.z); }
   if (farZ) S.fwdGoal = clamp(0.14 + (farZ - KB.z0) * 0.32, 0.14, 0.42);
   S.fwd += ((asleep ? 0 : mousing ? 0.2 : hover ? S.fwdGoal : 0) - S.fwd) * ease(7);
   S.sx += (clamp(reach * 0.13, -0.2, 0.2) - DESK_DIR * S.mouseLean * 0.24 - S.sx) * ease(9);
-  const sx = S.sx + S.thump * S.thumpSide * 0.012 + (crouch ? Math.sin(t / 55) * 0.02 : 0), fwd = S.fwd;
+  const fidget = celebrating ? Math.sin(t / 110) * 0.08 : offworkSoon ? Math.sin(t / 115) * 0.09 : grooving ? Math.sin(beat) * 0.022 : 0;
+  const sx = S.sx + S.thump * S.thumpSide * 0.012 + (crouch ? Math.sin(t / 55) * 0.02 : 0) + fidget, fwd = S.fwd;
   upper.matrix.set(1, sx, 0, 0,  0, 1 - fwd * fwd * 0.35, 0, 0,  0, fwd, 1, 0,  0, 0, 0, 1);
-  S.tailDown = (S.tailDown || 0) + ((asleep ? 1 : 0) - (S.tailDown || 0)) * ease(2.6); poseTail(S.tailDown < 0.003 ? 0 : S.tailDown > 0.997 ? 1 : S.tailDown, flicking ? Math.sin(t / 85) * Math.sin(clamp(1 - actLeft / 1400, 0, 1) * Math.PI) : crouch ? Math.sin(t / 60) * 0.5 : 0);
-  tail.rotation.z = Math.sin(t / 900) * 0.05 * (1 - S.tailDown) + (typing ? Math.sin(t / (160 - 70 * fast)) * (0.02 + 0.07 * fast) : 0);
+  S.tailDown = (S.tailDown || 0) + ((asleep ? 1 : 0) - (S.tailDown || 0)) * ease(2.6);
+  const tailMotion = flicking ? Math.sin(t / 85) * Math.sin(clamp(1 - actLeft / 1400, 0, 1) * Math.PI)
+    : celebrating ? Math.sin(t / 55) * 1.25
+    : offworkSoon ? Math.sin(t / 70) * 1.15
+    : crouch ? Math.sin(t / 60) * 0.5
+    : grooving ? Math.sin(beat) * 0.45 : 0;
+  poseTail(S.tailDown < 0.003 ? 0 : S.tailDown > 0.997 ? 1 : S.tailDown, tailMotion);
+  tail.rotation.z = Math.sin(t / 900) * 0.05 * (1 - S.tailDown) + (celebrating ? Math.sin(t / 60) * 0.22 : offworkSoon ? Math.sin(t / 95) * 0.18 : 0) + (typing ? Math.sin(t / (160 - 70 * fast)) * (0.02 + 0.07 * fast) : 0);
 
   // head
-  const happy = t < S.happyUntil, calm = !typing && !asleep && !happy && !mousing;
+  const happy = t < S.happyUntil || celebrating, calm = !typing && !asleep && !happy && !mousing && !celebrating;
   if (S.wantStretch) { S.wantStretch = false; if (calm && !reduceMotion) { S.act = 'stretch'; S.actUntil = t + 1700; S.nextAct = t + rnd(6000, 12000); } }
-  if (calm && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'stretch', 'doze', 'doze']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + (S.act === 'stretch' ? 1700 : S.act === 'doze' ? 2200 : 1400); S.nextAct = t + rnd(5000, 11000); }
-  if (S.act && (t > S.actUntil || (!calm && S.act !== 'tail'))) S.act = null;
+  if (calm && !reduceMotion && t > S.nextAct) {
+    const pool = focusMode === 'work'
+      ? ['lookL', 'lookR', 'ear']
+      : (t - S.lastInput > 45000 ? ['yawn', 'doze', 'doze', 'stretch', 'lick', 'ear', 'tilt'] : ['lookL', 'lookR', 'stretch', 'doze', 'yawn', 'lick', 'ear', 'tilt']);
+    S.act = pool[Math.floor(Math.random() * pool.length)];
+    S.actUntil = t + (S.act === 'stretch' ? 1700 : S.act === 'doze' ? 2200 : S.act === 'yawn' ? 1900 : S.act === 'lick' ? 2100 : S.act === 'ear' ? 480 : S.act === 'tilt' ? 1600 : 1400);
+    S.nextAct = t + rnd(5000, 11000);
+  }
+  if (S.act && (t > S.actUntil || (!calm && S.act !== 'tail' && S.act !== 'pounce' && S.act !== 'ear'))) S.act = null;
   const looking = typing && t - S.lastKey < 1000;
   // While the real cursor is moving, the cat watches the cursor itself: direction is measured from the head's place on screen.
   const follow = mousing && S.pointer && !(demo && t < S.demoMouse); let pdx = 0, pdy = 0;
   if (follow) { proj.setFromMatrixPosition(head.matrixWorld).project(camera); pdx = S.pointer.x - proj.x; pdy = S.pointer.y + proj.y; }
-  const turnT = asleep ? 0 : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : S.pointer && !typing ? clamp(S.pointer.x, -1, 1) * 0.22 : 0;
-  const nodT = veil || agentMood === 'error' ? 0.42 : agentMood === 'ask' ? -0.28 : asleep ? 0.5 : S.act === 'doze' ? 0.34 + Math.sin(t / 280) * 0.14 : yawning ? -0.3 * yawn : crouch ? 0.16 : happy || agentMood === 'done' ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking || agentMood === 'run' ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : agentMood === 'error' ? 0.18 : 0;
+  const turnT = asleep ? 0 : celebrating ? Math.sin(t / 190) * 0.28 : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : offworkSoon ? Math.sin(t / 380) * 0.34 : S.pointer && !typing ? clamp(S.pointer.x, -1, 1) * 0.22 : 0;
+  const grooveNod = grooving ? Math.sin(beat * 2) * 0.08 : 0;
+  const grooveTilt = grooving ? Math.sin(beat) * 0.11 : 0;
+  const nodT = (veil || agentMood === 'error' ? 0.42 : agentMood === 'ask' || healthMode ? -0.24 : asleep ? 0.5 : celebrating ? -0.22 + Math.sin(t / 105) * 0.14 : offworkSoon ? -0.18 + Math.sin(t / 240) * 0.14 : S.act === 'doze' ? 0.34 + Math.sin(t / 280) * 0.14 : yawning ? -0.3 * yawn : crouch ? 0.16 : happy || agentMood === 'done' ? -0.14 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking || agentMood === 'run' ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer.y * 0.2, -0.16, 0.2) : 0) + grooveNod;
+  const tiltT = (asleep ? 0.16 : celebrating ? Math.sin(t / 150) * 0.24 : offworkSoon ? Math.sin(t / 290) * 0.14 : licking ? -0.12 : S.act === 'tilt' ? 0.22 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : agentMood === 'error' ? 0.18 : 0) + grooveTilt;
   S.turn += (turnT - S.turn) * ease(7); S.nod += (nodT - S.nod) * ease(6); S.tilt += (tiltT - S.tilt) * ease(5);
   { const w = (t - (S.wokeAt || -1e9)) / 750; S.shake = w > 0.15 && w < 1 ? Math.sin(w * 26) * 0.16 * (1 - w) : 0; }
-  head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast), S.turn + S.shake, S.tilt); head.position.z = 0.1 - fwd * 0.5 + 0.3 * loaf; head.position.y = (2.3 * P.bodyH + P.neck) * (1 - 0.43 * loaf - 0.16 * S.low) + breath * 0.018 + bounce * 0.09 - (asleep ? 0.14 : 0) - S.thump * 0.02;
+  head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast), S.turn + S.shake, S.tilt); head.position.z = 0.1 - fwd * 0.5 + 0.3 * loaf; head.position.y = (2.3 * P.bodyH + P.neck) * (1 - 0.43 * loaf - 0.16 * S.low) + breath * 0.018 + bounce * 0.09 + grooveBob + soonBob - celebrateSquash * 0.12 - (asleep ? 0.14 : 0) - S.thump * 0.02;
   phones.visible = wearPhones && !asleep;
   { const py = head.position.y; headFix.matrix.set(1, -sx, 0, sx * py,  0, 1, 0, 0,  0, -fwd, 1, fwd * py,  0, 0, 0, 1); }
-  const flick = S.act === 'ear' ? Math.sin((S.actUntil - t) / 420 * Math.PI * 2) * 0.28 : 0;
+  const flick = S.act === 'ear' ? Math.sin((S.actUntil - t) / 420 * Math.PI * 2) * 0.28 : (offworkSoon || celebrating ? Math.sin(t / 130) * 0.14 : 0);
   { const relax = S.lidDir < 0 ? 0.2 * smooth(0.5, 1, S.lid) : 0; ears[0].rotation.z = 0.24 + relax + flick; ears[1].rotation.z = -0.24 - relax - flick * 0.5; ears[0].rotation.x = ears[1].rotation.x = -0.32 * fast; }
 
   // eyes
   if (t > S.blinkAt) { S.blinkUntil = t + 130; S.blinkAt = t + rnd(2600, 5600); }
-  S.lidDir = 1;                      // happy: lower lid rises into an arch; blink and sleep: upper lid comes down
+  S.lidDir = happy && !asleep && !veil ? -1 : 1;                      // happy: lower lid rises into an arch; blink and sleep: upper lid comes down
   const lidT = veil || agentMood === 'error' || asleep || t < S.blinkUntil || happy || licking || stretching || yawn > 0.25 || S.act === 'doze' ? 1 : 0; S.lid += (lidT - S.lid) * (1 - Math.exp(-realDt * (lidT > S.lid ? 34 : 16)));   // eyelids keep real time even if frames are dropped
   const gx = follow ? clamp(pdx * 2.2, -1, 1) : mousing ? -0.8 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.5 : 0.5) : S.pointer ? clamp(S.pointer.x * 1.2, -1, 1) : 0, gy = follow ? clamp(pdy * 2.2, -1, 1) : looking || mousing ? 1 : S.pointer ? clamp(S.pointer.y * 1.3, -1, 1) : 0;
   S.gazeX += (gx - S.gazeX) * ease(9); S.gazeY += (gy - S.gazeY) * ease(9);
@@ -768,19 +828,27 @@ function frame() {
 
   // paws. Front legs live on the scene, so a peek has to retarget them onto the same edge as the body.
   const peekSign = placePeekCat(peekP);
+  if (peekP <= 0.004) {
+    cat.position.y = celebrateJump;
+    cat.updateMatrixWorld(true);
+  }
   for (const side of ['L', 'R']) {
     const p = paws[side], since = t - p.tapAt;
-    if (peekP > 0.22) {
+    p.root.visible = peekP < 0.35;
+    if (peekP > 0.02) {
       p.mode = 'peek';
       const sign = peekSign || (peekShown === 'left' ? -1 : 1);
       const upper = (peekShown === 'left') === (side === 'L');
-      const bob = Math.sin(t / 420 + (upper ? 0 : Math.PI)) * 0.01;
+      const bob = celebrating
+        ? Math.sin(t / 90 + (upper ? 0 : Math.PI)) * 0.16
+        : offworkSoon ? Math.sin(t / 130 + (upper ? 0 : Math.PI)) * 0.06
+        : Math.sin(t / 420 + (upper ? 0 : Math.PI)) * 0.01;
       head.getWorldPosition(keyWorld);
       const pawY = keyWorld.y + (upper ? 0.42 : -0.38) + bob;
       const pawZ = keyWorld.z + 0.05;
       const edge = frustumEdgeX(sign, pawY, pawZ);
-      tmpGoal.set(Number.isFinite(edge) ? edge - sign * 0.08 : keyWorld.x, pawY, pawZ);
-      p.pos.lerp(tmpGoal, ease(16));
+      tmpGoal.set(Number.isFinite(edge) ? edge - sign * (celebrating ? 0.18 : 0.08) : keyWorld.x, pawY, pawZ);
+      p.pos.lerp(tmpGoal, peekP > 0.85 ? 1 : ease(22));
       shoulderW.set(SHOULDER[side].x, SHOULDER[side].y, SHOULDER[side].z - 0.08);
       cat.localToWorld(shoulderW);
       drawLimb(p, shoulderW);
@@ -798,12 +866,23 @@ function frame() {
         tmpGoal.z -= 0.22;
         p.pos.lerp(tmpGoal, ease(14));
       }
+      else if (celebrating && since > STRIKE + 110) { p.mode = 'celebrate'; const s = side === 'L' ? -1 : 1; tmpGoal.set(s * (0.88 + Math.sin(t / 85) * 0.22), 1.85 + celebrateJump + Math.sin(t / 85 + (s < 0 ? 0 : Math.PI)) * 0.28, 0.72); p.pos.lerp(tmpGoal, ease(22)); }
       else if (licking && side === 'R' && since > STRIKE + 110) { p.mode = 'lick'; head.getWorldPosition(tmpGoal); tmpGoal.x += 0.06; tmpGoal.y += -0.5 * P.headSize - Math.sin(t / 140) * 0.06; tmpGoal.z += 0.66 * P.headSize; p.pos.lerp(tmpGoal, ease(12)); }
       else if (swat && side === (S.pointer && S.pointer.x > 0 ? 'R' : 'L') && since > STRIKE + 110) { p.mode = 'swat'; tmpGoal.set((side === 'L' ? -1 : 1) * 0.62, 1.25, 1.05); p.pos.lerp(tmpGoal, ease(26)); }
       else if ((stretching || loaf > 0.05) && since > STRIKE + 110) { p.mode = 'rest'; tmpGoal.copy(REST[side]); tmpGoal.z += stretching ? 0.85 : 0.2 * loaf; p.pos.lerp(tmpGoal, ease(8)); }
-      else if (since > STRIKE + 110) { p.mode = hover ? 'up' : 'rest'; const goal = hover ? tmpGoal.copy(UP[side]) : REST[side]; if (hover) goal.z += fwd * 0.6; p.pos.lerp(goal, ease(hover ? 20 : 9)); if (hover) p.pos.y += Math.sin(t / 240 + (side === 'L' ? 0 : 1.8)) * 0.004; }
+      else if (since > STRIKE + 110) {
+        p.mode = hover ? 'up' : 'rest';
+        const goal = hover ? tmpGoal.copy(UP[side]) : tmpGoal.copy(REST[side]);
+        if (hover) goal.z += fwd * 0.6;
+        else if (offworkSoon && !mousing && !S.pet) goal.y += Math.max(0, Math.sin(t / 95 + (side === 'L' ? 0 : Math.PI))) * 0.22;
+        else if (grooving && !mousing && !S.pet) goal.y += Math.max(0, Math.sin(beat + (side === 'L' ? 0 : Math.PI))) * 0.11;
+        p.pos.lerp(goal, ease(hover || offworkSoon ? 22 : grooving ? 16 : 9));
+        if (hover) p.pos.y += Math.sin(t / 240 + (side === 'L' ? 0 : 1.8)) * 0.004;
+      }
     }
-    shoulderW.copy(SHOULDER[side]); shoulderW.x += sx * shoulderW.y; shoulderW.z += fwd * shoulderW.y; shoulderW.y = shoulderW.y * (1 - fwd * fwd * 0.35) * squat + breath * 0.02 + bounce * 0.06; drawLimb(p, shoulderW);
+    shoulderW.copy(SHOULDER[side]); shoulderW.x += sx * shoulderW.y; shoulderW.z += fwd * shoulderW.y; shoulderW.y = shoulderW.y * (1 - fwd * fwd * 0.35) * squat + breath * 0.02 + bounce * 0.06 + celebrateJump;
+    if (peekP > 0.004) cat.localToWorld(shoulderW);
+    drawLimb(p, shoulderW);
   }
 
   if (window.yunyuMood) window.yunyuMood({ t, dt, asleep, petting: !!(S.pet || t < S.happyUntil), poseTail, tail, board, head, scene, stopAct() { S.act = null; S.nextAct = t + 8000; } });
@@ -813,9 +892,49 @@ function frame() {
   mouth.visible = yawn > 0.04; if (mouth.visible) fillPatch(mouth, 0, -0.29 - 0.05 * yawn, 0.03 + 0.085 * yawn, 0.01 + 0.14 * yawn, 0, 0.012);
   zzz.style.display = asleep ? 'block' : 'none';
   if (asleep) { head.getWorldPosition(proj); proj.x += 0.5; proj.y += 0.5; proj.project(camera); zzz.style.left = ((proj.x + 1) / 2 * w) + 'px'; zzz.style.top = ((1 - proj.y) / 2 * h) + 'px'; }
-  S.chips = S.chips.filter(c => { const out = c.gone ? (t - c.gone) / 240 : 0; if (out >= 1) { c.el.remove(); return false; }
-    if (peekP > 0.35) { c.el.style.opacity = '0'; return true; }
-    proj.set(c.k.x, 0.75, c.k.z).project(camera); c.el.style.left = ((proj.x + 1) / 2 * w) + 'px'; c.el.style.top = ((1 - proj.y) / 2 * h - out * 8) + 'px'; c.el.style.opacity = String(Math.min(1, (t - c.born) / 80) * (1 - out)); return true; });
+  if (grooving && t > nextNoteAt && notes.length < 4) {
+    nextNoteAt = t + rnd(900, 1450);
+    const el = document.createElement('div');
+    el.className = 'note';
+    el.textContent = Math.random() < 0.5 ? '♪' : '♫';
+    el.style.fontSize = Math.max(12, Math.round(w * 0.055)) + 'px';
+    stageEl.appendChild(el);
+    head.getWorldPosition(proj);
+    proj.x += rnd(-0.45, 0.55); proj.y += 0.62; proj.project(camera);
+    notes.push({ el, born: t, x: (proj.x + 1) / 2 * w, y: (1 - proj.y) / 2 * h, drift: rnd(-14, 14) });
+  }
+  notes = notes.filter(n => {
+    const k = (t - n.born) / 1450;
+    if (k >= 1 || !grooving) { n.el.remove(); return false; }
+    n.el.style.left = (n.x + Math.sin(k * 5) * 6 + n.drift * k) + 'px';
+    n.el.style.top = (n.y - k * 38) + 'px';
+    n.el.style.opacity = String(Math.min(1, k * 4) * (1 - k));
+    return true;
+  });
+  if (celebrating && t > nextSparkAt && sparks.length < 8) {
+    nextSparkAt = t + rnd(260, 480);
+    const el = document.createElement('div');
+    el.className = 'spark';
+    const glyphs = ['✦', '★', '✨', '✺'];
+    const colors = ['#ffd966', '#ff8c7a', '#7ce6c4', '#9ec5ff'];
+    el.textContent = glyphs[Math.floor(Math.random() * glyphs.length)];
+    el.style.color = colors[Math.floor(Math.random() * colors.length)];
+    el.style.fontSize = Math.max(12, Math.round(w * 0.052)) + 'px';
+    stageEl.appendChild(el);
+    head.getWorldPosition(proj);
+    proj.x += rnd(-0.6, 0.6); proj.y += rnd(0.25, 0.75); proj.project(camera);
+    sparks.push({ el, born: t, x: clamp((proj.x + 1) / 2 * w, 14, w - 14), y: clamp((1 - proj.y) / 2 * h, 14, h - 14), vx: rnd(-28, 28), vy: rnd(32, 58) });
+  }
+  sparks = sparks.filter(sp => {
+    const k = (t - sp.born) / 1100;
+    if (k >= 1 || !celebrating) { sp.el.remove(); return false; }
+    sp.el.style.left = (sp.x + sp.vx * k) + 'px';
+    sp.el.style.top = (sp.y - sp.vy * k) + 'px';
+    sp.el.style.opacity = String(Math.min(1, k * 5) * (1 - k));
+    return true;
+  });
+  S.chips = S.chips.filter(c => { const out = c.gone ? (t - c.gone) / 240 : 0; if (out >= 1 || peekP > 0.25) { c.el.remove(); return false; }
+    proj.set(c.k.x, 0.75, c.k.z).project(camera); c.el.style.left = ((proj.x + 1) / 2 * w) + 'px'; c.el.style.top = ((1 - proj.y) / 2 * h - out * 8) + 'px'; c.el.style.opacity = String(Math.min(1, (t - c.born) / 80) * (1 - out) * (1 - peekP)); return true; });
   raf = requestAnimationFrame(frame);
 }
 // A coat is named by its id; an unknown id falls back to the first coat.
@@ -895,6 +1014,54 @@ return {
     if ('mood' in o) agentMood = o.mood || '';
     if ('phones' in o) wearPhones = !!o.phones;
     if ('eco' in o) ecoDraw = !!o.eco;
+    if ('music' in o) {
+      const playing = !!o.music;
+      if (!playing && musicPlaying) { notes.forEach(n => n.el.remove()); notes = []; }
+      musicPlaying = playing;
+    }
+    if ('musicTrack' in o) {
+      const tr = o.musicTrack || '';
+      if (musicPlaying && tr && musicTrack && tr !== musicTrack) {
+        const now = performance.now();
+        S.bounceAt = now;
+        S.act = 'ear'; S.actUntil = now + 480;
+      }
+      musicTrack = tr;
+    }
+    if ('offwork' in o) {
+      const next = o.offwork || '';
+      if (next === 'finale' && offworkMode !== 'finale') {
+        const now = performance.now();
+        wake(now);
+        nextSpinAt = now + 2600;
+        S.bounceAt = now;
+      } else if (next !== 'finale') {
+        nextSpinAt = 0;
+        sparks.forEach(sp => sp.el.remove()); sparks = [];
+      }
+      offworkMode = next;
+    }
+    if ('focus' in o) {
+      const next = o.focus || '';
+      if (next === 'rest' && focusMode !== 'rest') {
+        const now = performance.now();
+        if (!sleeping(now)) {
+          if (Math.random() < 0.5) S.wantStretch = true;
+          else { S.act = 'yawn'; S.actUntil = now + 1900; }
+        }
+      }
+      focusMode = next;
+    }
+    if ('health' in o) {
+      const next = o.health || '';
+      if (next && next !== healthMode) {
+        const now = performance.now();
+        wake(now);
+        S.bounceAt = now;
+        S.act = 'ear'; S.actUntil = now + 480;
+      }
+      healthMode = next;
+    }
     showFur();
     if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = (+o.sleepMinutes > 0 ? clamp(+o.sleepMinutes, 1, 120) : 1e12) * 60000;
     if ('showKeyLabels' in o) {
@@ -908,12 +1075,22 @@ return {
   mouseMoved() { const t = performance.now(); wake(t); S.lastMouse = t; S.wigX = clamp(S.wigX + rnd(-0.07, 0.07), -0.16, 0.16); S.wigZ = clamp(S.wigZ + rnd(-0.06, 0.06), -0.12, 0.12); },
   clear() { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = S.mouseLeft = S.mouseRight = S.mouseMid = false; },
   patTail() { S.wantTail = true; },
+  bubbleAnchor() {
+    const w = stageEl.clientWidth, h = stageEl.clientHeight;
+    if (!w || !h) return null;
+    head.getWorldPosition(proj); proj.project(camera);
+    return {
+      peek: peekAmt > 0.15 ? peekShown : 'none',
+      x: clamp((proj.x + 1) / 2 * w, 8, w - 8),
+      y: clamp((1 - proj.y) / 2 * h, 8, h - 8),
+    };
+  },
   flatPose() {
     const project = obj => { obj.getWorldPosition(proj); proj.project(camera); return { x: (proj.x + 1) / 2, y: (1 - proj.y) / 2 }; };
     return { show: flatMode, head: project(head), left: project(paws.L.foot), right: project(paws.R.foot), asleep: sleeping(performance.now()) };
   },
   state() { const t = performance.now(); return sleeping(t) ? 'sleeping' : S.pet || t < S.happyUntil ? 'petting' : t - S.lastKey < 3000 ? 'typing' : mouseGroup.visible && t - S.lastMouse < 2200 ? 'mouse' : 'idle'; },
   fastForwardToSleep() { S.sleepAt = performance.now(); S.lastKey = S.lastMouse = -1e9; },
-  destroy() { dead = true; clearInterval(letGo); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },
+  destroy() { dead = true; clearInterval(letGo); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); notes.forEach(n => n.el.remove()); notes = []; sparks.forEach(sp => sp.el.remove()); sparks = []; zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },
 };
 };
