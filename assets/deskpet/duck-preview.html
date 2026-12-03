@@ -5,7 +5,7 @@
 <title>桌宠鸭预览</title>
 <style>
 html, body, #host { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-#host { background: linear-gradient(160deg, #fff8e6, #ffe6b0); }
+#host { background: #243044; }
 #host canvas { display: block; width: 100%; height: 100%; }
 .zzz { position: fixed; z-index: 12; display: none; pointer-events: none; transform: translate(-50%, -50%); color: #c98a1e; font-weight: 800; letter-spacing: 1px; text-shadow: 0 2px 0 rgba(255,255,255,0.5); }
 .chip { position: fixed; z-index: 14; pointer-events: none; transform: translate(-50%, -50%); padding: 2px 7px; border: 1px solid rgba(90,58,26,0.2); border-radius: 7px; background: #fffdf6; color: #5a3a1a; font: 700 12px "Segoe UI", "Microsoft YaHei UI", sans-serif; box-shadow: 0 3px 8px rgba(90,58,26,0.15); }
@@ -21,7 +21,8 @@ html, body, #host { margin: 0; width: 100%; height: 100%; overflow: hidden; }
   <button id="coat">换颜色</button>
   <button id="bag">摘/背包包</button>
   <button id="sleep">睡觉</button>
-  <button id="demo">暂停/继续打字</button>
+  <button id="portal">传送门丢出来</button>
+  <button id="portalEdge">贴边出门再爬回去</button>
 </div>
 <div id="tip">自动演示打字与鼠标移动；按住鸭头可以摸头。<br>接入宿主时用 index-duck.html，消息协议与猫版完全一致。</div>
 <script src="three.min.js"></script>
@@ -51,7 +52,24 @@ setInterval(() => { if (paused) return; api.mouseMoved(); api.nudgeMouse((Math.r
 document.getElementById('coat').onclick = () => { coatI = (coatI + 1) % api.coats.length; api.setOptions({ coat: api.coats[coatI] }); };
 document.getElementById('bag').onclick = () => { bagOn = !bagOn; api.setOptions({ showBag: bagOn }); };
 document.getElementById('sleep').onclick = () => api.fastForwardToSleep();
-document.getElementById('demo').onclick = () => { paused = !paused; if (paused && hold) { api.setInput(new Set(), new Set()); hold = null; } };
+let portalTimer = 0;
+function playPortal(fromEdge) {
+  paused = true;
+  if (hold) { api.setInput(new Set(), new Set()); hold = null; }
+  clearTimeout(portalTimer);
+  if (fromEdge) api.setOptions({ peek: 'right', offwork: '', showKeyboard: false, showMouse: false });
+  else api.setOptions({ peek: 'none', offwork: '', showKeyboard: false, showMouse: false });
+  portalTimer = setTimeout(() => {
+    api.setOptions({ peek: 'none', offwork: 'portal_out', offworkDir: -1, showKeyboard: false, showMouse: false });
+    portalTimer = setTimeout(() => {
+      if (!fromEdge) { api.setOptions({ offwork: '' }); paused = false; return; }
+      api.setOptions({ offwork: 'crawl_back', offworkDir: -1 });
+      portalTimer = setTimeout(() => { api.setOptions({ offwork: '', peek: 'right' }); }, 1800);
+    }, 3900);
+  }, fromEdge ? 700 : 200);
+}
+document.getElementById('portal').onclick = () => playPortal(false);
+document.getElementById('portalEdge').onclick = () => playPortal(true);
 </script>
 </body>
 </html>

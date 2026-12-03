@@ -55,6 +55,20 @@ struct Host {
     eco_at: u64,
     eco: super::scene::EcoLatch,
     hint: super::scene::AdminHintLatch,
+    run: Option<RunChoreo>,
+}
+
+struct RunChoreo {
+    saved_x: i32,
+    saved_y: i32,
+    saved_peek: String,
+    dir: i32,
+    ready_x: i32,
+    exit_x: i32,
+    phase: &'static str,
+    phase_at: std::time::Instant,
+    from_x: i32,
+    cur_x: f32,
 }
 
 struct CompositionKeep {
@@ -200,23 +214,135 @@ pub(super) fn sync(prefs: &mut Prefs, anchor: Option<&Anchor>) -> bool {
                 }
             }
         }
-        host.place_window(x, y, w, h, true);
+        let mut show_win = true;
+        let activity = super::activity_now();
+        let run_phase = activity.offwork;
+        if host.dragging && host.run.is_some() {
+            host.run = None;
+            super::stop_offwork_demo();
+        } else if matches!(run_phase, "ready_run" | "sprint" | "away" | "portal_out" | "crawl_back") {
+            if host.run.is_none() && matches!(run_phase, "ready_run" | "sprint") {
+                let saved_peek = host.peek_edge.clone();
+                let mon = monitor_at((x + w / 2, y + h / 2));
+                let dir = if saved_peek == "right" {
+                    -1
+                } else if saved_peek == "left" {
+                    1
+                } else if x + w / 2 >= (mon.left + mon.right) / 2 {
+                    -1
+                } else {
+                    1
+                };
+                let ready_x = if saved_peek == "right" {
+                    (mon.right - w - 16).max(mon.left + 12)
+                } else if saved_peek == "left" {
+                    (mon.left + 16).min((mon.right - w - 12).max(mon.left + 12))
+                } else {
+                    x.clamp(mon.left + 12, (mon.right - w - 12).max(mon.left + 12))
+                };
+                let exit_x = if dir < 0 { mon.left - w - 24 } else { mon.right + 24 };
+                host.peek_edge = "none".into();
+                host.peek_preview = "none".into();
+                host.peek_hover = false;
+                host.run = Some(RunChoreo {
+                    saved_x: x,
+                    saved_y: y,
+                    saved_peek,
+                    dir,
+                    ready_x,
+                    exit_x,
+                    phase: run_phase,
+                    phase_at: std::time::Instant::now(),
+                    from_x: x,
+                    cur_x: x as f32,
+                });
+            }
+            let finish_standing = run_phase == "crawl_back"
+                && host.run.as_ref().is_some_and(|c| c.saved_peek == "none");
+            if finish_standing {
+                if let Some(choreo) = host.run.take() {
+                    host.peek_edge = choreo.saved_peek;
+                    x = choreo.saved_x;
+                    y = choreo.saved_y;
+                }
+                super::stop_offwork_demo();
+            } else if let Some(choreo) = host.run.as_mut() {
+                if choreo.phase != run_phase {
+                    choreo.phase = run_phase;
+                    choreo.phase_at = std::time::Instant::now();
+                    choreo.from_x = if run_phase == "portal_out" || run_phase == "crawl_back" {
+                        choreo.ready_x
+                    } else {
+                        choreo.cur_x.round() as i32
+                    };
+                }
+                let elapsed = choreo.phase_at.elapsed().as_secs_f32();
+                match run_phase {
+                    "ready_run" => {
+                        let p = (elapsed / 0.65).clamp(0.0, 1.0);
+                        let ease = 1.0 - (1.0 - p).powi(3);
+                        choreo.cur_x = choreo.from_x as f32 + (choreo.ready_x - choreo.from_x) as f32 * ease;
+                    }
+                    "sprint" => {
+                        let p = (elapsed / 4.5).clamp(0.0, 1.0);
+                        let ease = p.powf(1.55);
+                        choreo.cur_x = choreo.from_x as f32 + (choreo.exit_x - choreo.from_x) as f32 * ease;
+                        if p >= 0.99 {
+                            show_win = false;
+                        }
+                    }
+                    "away" => {
+                        choreo.cur_x = choreo.exit_x as f32;
+                        show_win = false;
+                    }
+                    "portal_out" => {
+                        choreo.cur_x = choreo.ready_x as f32;
+                        if elapsed < 0.14 {
+                            show_win = false;
+                        }
+                    }
+                    "crawl_back" => {
+                        let t = (elapsed / 1.75).clamp(0.0, 1.0);
+                        let smooth = t * t * (3.0 - 2.0 * t);
+                        let hesitate = (smooth - 0.04 * (t * std::f32::consts::TAU * 2.5).sin().max(0.0)).clamp(0.0, 1.0);
+                        choreo.cur_x = choreo.ready_x as f32 + (choreo.saved_x - choreo.ready_x) as f32 * hesitate;
+                    }
+                    _ => {}
+                }
+                x = choreo.cur_x.round() as i32;
+                y = choreo.saved_y;
+            }
+        } else if let Some(choreo) = host.run.take() {
+            host.peek_edge = choreo.saved_peek;
+            x = choreo.saved_x;
+            y = choreo.saved_y;
+        }
+        host.place_window(x, y, w, h, show_win);
         // 这扇窗口的 WM_TIMER 到不了自己的过程（样式从创建后就不再更新）。
         // 按键队列和拖动都放在岛的刷新里处理。
         host.tick();
         host.publish(prefs);
-        if let Some(pos) = host.moved.take() {
-            prefs.x = Some(pos.0);
-            prefs.y = Some(pos.1);
-            changed = true;
+        if host.run.is_none() {
+            if let Some(pos) = host.moved.take() {
+                prefs.x = Some(pos.0);
+                prefs.y = Some(pos.1);
+                changed = true;
+            }
+        } else {
+            host.moved = None;
         }
     });
     changed
 }
 
-fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: bool) -> String {
+fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: bool, run_dir: i32, run_active: bool) -> String {
     let act = super::act_now();
     let activity = super::activity_now();
+    let offwork = if !run_active && matches!(activity.offwork, "crawl_back" | "portal_out" | "away") {
+        ""
+    } else {
+        activity.offwork
+    };
     let (phones, eco, hint) = stage_now();
     serde_json::json!({
         "t": "opt",
@@ -250,7 +376,9 @@ fn options_json(prefs: &Prefs, veil: bool, peek: &str, preview: &str, hover: boo
         "peekHover": hover,
         "music": activity.music,
         "musicTrack": activity.track,
-        "offwork": activity.offwork,
+        "offwork": offwork,
+        "offworkRemain": activity.offwork_remain,
+        "offworkDir": run_dir,
         "focus": activity.focus,
         "health": activity.health,
     }).to_string()
@@ -290,6 +418,7 @@ fn create(anchor: &Anchor) -> std::result::Result<(), String> {
             options: String::new(), island: anchor.island, moved: None, want_show: false, composition: None,
             yielding: false, yield_target: 0, yield_at: 0, eco_at: 0,
             eco: super::scene::EcoLatch::default(), hint: super::scene::AdminHintLatch::default(),
+            run: None,
         });
         let ptr = Box::into_raw(host);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
@@ -635,7 +764,8 @@ impl Host {
     }
 
     fn publish(&mut self, prefs: &Prefs) {
-        let options = options_json(prefs, self.veil, &self.peek_edge, &self.peek_preview, self.peek_hover);
+        let run_dir = self.run.as_ref().map(|r| r.dir).unwrap_or(-1);
+        let options = options_json(prefs, self.veil, &self.peek_edge, &self.peek_preview, self.peek_hover, run_dir, self.run.is_some());
         if self.ready && options != self.options {
             if let Some(webview) = &self.webview { post(webview, &options); }
             self.options = options;

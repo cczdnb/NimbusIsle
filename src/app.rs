@@ -1978,12 +1978,43 @@ impl App {
     }
 
     pub fn desk_pet_activity(&self) -> crate::desk_pet::Activity {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static SPRINT_LEAVE_AT: AtomicI64 = AtomicI64::new(0);
         let music = self.media.is_music() && self.media.playing;
         let track = if music { format!("{}|{}", self.media.title, self.media.artist) } else { String::new() };
-        let offwork = match self.offwork_phase() {
-            crate::offwork::Phase::Counting { remain, .. } if remain > 0 && remain <= 60 => "finale",
-            crate::offwork::Phase::Counting { remain, .. } if remain > 60 && remain <= 900 => "soon",
-            _ => "",
+        let (offwork, offwork_remain) = if let Some(demo) = crate::desk_pet::offwork_demo_state() {
+            demo
+        } else {
+            let run_mode = self.settings.offwork_ending == "desk_pet";
+            match self.offwork_phase() {
+                crate::offwork::Phase::Counting { leave_at, remain } if remain > 0 && remain <= 60 => {
+                    if run_mode {
+                        if remain <= 5 {
+                            SPRINT_LEAVE_AT.store(leave_at, Ordering::Relaxed);
+                            ("sprint", remain as i32)
+                        } else {
+                            ("ready_run", remain as i32)
+                        }
+                    } else {
+                        ("celebrate", 0)
+                    }
+                }
+                crate::offwork::Phase::Counting { remain, .. } if remain > 60 && remain <= 300 => ("celebrate", 0),
+                crate::offwork::Phase::Counting { remain, .. } if remain > 300 && remain <= 900 => ("soon", 0),
+                crate::offwork::Phase::Ready { leave_at } if run_mode && SPRINT_LEAVE_AT.load(Ordering::Relaxed) == leave_at => {
+                    let since_ms = chrono::Local::now().timestamp_millis() - leave_at * 1000;
+                    if (0..4500).contains(&since_ms) {
+                        ("away", 0)
+                    } else if (4500..9400).contains(&since_ms) {
+                        ("portal_out", 0)
+                    } else if (9400..11200).contains(&since_ms) {
+                        ("crawl_back", 0)
+                    } else {
+                        ("", 0)
+                    }
+                }
+                _ => ("", 0),
+            }
         };
         let focus = if self.pomo.running && self.pomo.phase == Phase::Focus {
             "work"
@@ -1997,7 +2028,7 @@ impl App {
             Some(SIT_TITLE) => "stand",
             _ => "",
         };
-        crate::desk_pet::Activity { music, track, offwork, focus, health }
+        crate::desk_pet::Activity { music, track, offwork, offwork_remain, focus, health }
     }
 
     pub(crate) fn session_mark_visible(&self) -> bool {

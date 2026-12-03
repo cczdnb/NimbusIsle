@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>传送门动作实时预览（免编译）</title>
+<style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1e293b; font: 13px/1.4 "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #f8fafc; }
+#wrap { display: flex; flex-direction: column; width: 100%; height: 100%; }
+#stage-box { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; }
+#host { width: 320px; height: 320px; border-radius: 18px; background: radial-gradient(circle at 50% 60%, #2d3e56, #1b2535); border: 1px dashed rgba(255,255,255,0.22); position: relative; overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+#host canvas { display: block; width: 100%; height: 100%; }
+.zzz { position: fixed; z-index: 12; display: none; pointer-events: none; transform: translate(-50%, -50%); color: #fbbf24; font-weight: 800; }
+.chip, .note, .spark { position: fixed; z-index: 14; pointer-events: none; transform: translate(-50%, -50%); }
+#status { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.82); border: 1px solid rgba(148,163,184,0.3); padding: 6px 14px; border-radius: 999px; font-size: 13px; color: #e2e8f0; }
+#bar { padding: 12px 16px; background: #0f172a; border-top: 1px solid rgba(148,163,184,0.2); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: center; }
+#bar button { font: inherit; padding: 6px 14px; border-radius: 999px; border: 1px solid rgba(148,163,184,0.35); background: #1e293b; color: #f8fafc; cursor: pointer; }
+#bar button:hover { background: #334155; }
+#bar button.primary { background: #6366f1; border-color: #818cf8; font-weight: 600; }
+#bar button.primary:hover { background: #4f46e5; }
+#bar button.active { background: #0ea5e9; border-color: #38bdf8; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage-box">
+    <div id="status">点击下方按钮直接预览传送门动画（修改 JS 刷新即生效，无需编译）</div>
+    <div id="host"></div>
+  </div>
+  <div id="bar">
+    <button id="btnDuck">角色：小鸭</button>
+    <button id="btnCat">角色：小猫</button>
+    <button id="btnPortalStand" class="primary">1. 站着：探头→缩回→再探→被丢出来</button>
+    <button id="btnPortalEdge" class="primary">2. 贴边：被丢出来→不情愿爬回边上</button>
+    <button id="btnDir">方向：从右侧传送门出来</button>
+    <button id="btnReset">恢复正常站立</button>
+  </div>
+</div>
+<script src="three.min.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+const pet = params.get('pet') === 'cat' ? 'cat' : 'duck';
+document.getElementById(pet === 'duck' ? 'btnDuck' : 'btnCat').classList.add('active');
+document.getElementById('btnDuck').onclick = () => { if (pet !== 'duck') location.search = '?pet=duck'; };
+document.getElementById('btnCat').onclick = () => { if (pet !== 'cat') location.search = '?pet=cat'; };
+
+const s = document.createElement('script');
+s.src = pet === 'cat' ? '7paws.js' : '7paws-duck.js';
+s.onload = () => {
+  const api = window.createCat(document.getElementById('host'), {
+    coat: pet === 'cat' ? 'calico' : 'yellow',
+    sleepMinutes: 99,
+    showKeyboard: false,
+    showMouse: false,
+  });
+  const statusEl = document.getElementById('status');
+  let dir = -1; // -1: portal on right, tosses leftward; +1: portal on left, tosses rightward
+  let timers = [];
+  const clearAll = () => { timers.forEach(clearTimeout); timers = []; };
+  const after = (ms, fn) => timers.push(setTimeout(fn, ms));
+
+  document.getElementById('btnDir').onclick = () => {
+    dir = -dir;
+    document.getElementById('btnDir').textContent = dir < 0 ? '方向：从右侧传送门出来' : '方向：从左侧传送门出来';
+  };
+
+  function playPortal(fromEdge) {
+    clearAll();
+    const edge = dir < 0 ? 'right' : 'left';
+    // Reset cleanly before starting so peek spring never fights portal_out
+    api.setOptions({ peek: fromEdge ? edge : 'none', offwork: '', offworkDir: dir, showKeyboard: false, showMouse: false });
+    statusEl.textContent = '阶段 1：传送门贴地打开 → 探头看一看（很不情愿的眼神）';
+    api.setOptions({ peek: 'none', offwork: 'portal_out', offworkDir: dir, showKeyboard: false, showMouse: false });
+    after(1450, () => { statusEl.textContent = '阶段 2：犹豫缩回一点...'; });
+    after(1950, () => { statusEl.textContent = '阶段 3：很慢很慢地露出半个身子...'; });
+    after(3250, () => { statusEl.textContent = '阶段 4：被一脚踢出来，直接趴地上！！'; });
+    after(3850, () => { statusEl.textContent = '阶段 5：趴在地上，传送门关上...'; });
+    after(4350, () => { statusEl.textContent = '阶段 6：慢吞吞从地上爬起来...'; });
+    after(4900, () => {
+      if (!fromEdge) {
+        statusEl.textContent = '完成（站立状态）';
+        api.setOptions({ offwork: '' });
+        return;
+      }
+      statusEl.textContent = '阶段 7：转身面向边上，不情不愿走过去爬回贴边...';
+      api.setOptions({ offwork: 'crawl_back', offworkDir: dir });
+      after(1760, () => {
+        statusEl.textContent = '完成（已爬回贴边）';
+        api.setOptions({ offwork: '', peek: edge });
+      });
+    });
+  }
+
+  document.getElementById('btnPortalStand').onclick = () => playPortal(false);
+  document.getElementById('btnPortalEdge').onclick = () => playPortal(true);
+  document.getElementById('btnReset').onclick = () => {
+    clearAll();
+    statusEl.textContent = '已恢复正常站立';
+    api.setOptions({ peek: 'none', offwork: '' });
+  };
+};
+document.body.appendChild(s);
+</script>
+</body>
+</html>

@@ -314,6 +314,8 @@ pub struct Settings {
     pub offwork_own_faces: bool,
     /// 最后一分钟卡片上的自定义图。空则用内置图。只存本机复制后的 PNG 或 GIF。
     pub offwork_finale: String,
+    /// 最后 5 秒演出方式："blackout" 全屏黑屏倒数，"desk_pet" 桌宠跑路。
+    pub offwork_ending: String,
     /// 微信、QQ 和系统通知横幅及其铃铛的停留秒数。
     pub notification_dwell_secs: f32,
     pub clock_12h: bool,
@@ -405,7 +407,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_width: ISLAND_WIDTH_DEFAULT, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; PAGE_COUNT], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_clock: true, show_battery: true, show_weather: true, weather_scene: true, show_cpu: false, show_mem: false, offwork: false, offwork_start: 9 * 60, offwork_end: 18 * 60, offwork_weekdays: true, offwork_soon: 30, offwork_own_faces: false, offwork_finale: String::new(), notification_dwell_secs: 4.5, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, lyric_translation:true, lyric_align:LyricAlign::Center, lyric_anim:LyricAnim::Scan, spectrum_enabled:true, spectrum_style:SpectrumStyle::Bars, lyric_progress:true, lyric_font_size:12.0, lyric_multiline:false, cover_tint:false, lyric_player_delays:Vec::new(),hotkeys:[String::new(),String::new(),String::new(),String::new(),String::new(),String::new()], hide_fullscreen: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, countdowns: Vec::new(), clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), first_run_done: false, session_keep_mins: 10, session_sources: crate::agent_session::Source::ALL_BITS, desk_pet: crate::desk_pet::Prefs::default() }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_width: ISLAND_WIDTH_DEFAULT, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; PAGE_COUNT], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_clock: true, show_battery: true, show_weather: true, weather_scene: true, show_cpu: false, show_mem: false, offwork: false, offwork_start: 9 * 60, offwork_end: 18 * 60, offwork_weekdays: true, offwork_soon: 30, offwork_own_faces: false, offwork_finale: String::new(), offwork_ending: "blackout".into(), notification_dwell_secs: 4.5, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, lyric_translation:true, lyric_align:LyricAlign::Center, lyric_anim:LyricAnim::Scan, spectrum_enabled:true, spectrum_style:SpectrumStyle::Bars, lyric_progress:true, lyric_font_size:12.0, lyric_multiline:false, cover_tint:false, lyric_player_delays:Vec::new(),hotkeys:[String::new(),String::new(),String::new(),String::new(),String::new(),String::new()], hide_fullscreen: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, countdowns: Vec::new(), clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), first_run_done: false, session_keep_mins: 10, session_sources: crate::agent_session::Source::ALL_BITS, desk_pet: crate::desk_pet::Prefs::default() }
     }
 }
 
@@ -541,6 +543,7 @@ impl Settings {
                 "offwork_soon" => s.offwork_soon = v.parse::<u32>().unwrap_or(30).clamp(5, 120),
                 "offwork_own_faces" => s.offwork_own_faces = v == "1",
                 "offwork_finale" => s.offwork_finale = v.to_string(),
+                "offwork_ending" => s.offwork_ending = if v == "desk_pet" { "desk_pet".into() } else { "blackout".into() },
                 "notification_dwell_secs" => s.notification_dwell_secs = v.parse::<f32>().unwrap_or(4.5).clamp(2.0, 10.0),
                 "visible_pages" if (6..=PAGE_COUNT).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
@@ -662,6 +665,7 @@ impl Settings {
                 ("offwork_soon".into(), self.offwork_soon.clamp(5, 120).to_string()),
                 ("offwork_own_faces".into(), u8::from(self.offwork_own_faces).to_string()),
                 ("offwork_finale".into(), self.offwork_finale.clone()),
+                ("offwork_ending".into(), if self.offwork_ending == "desk_pet" { "desk_pet".into() } else { "blackout".into() }),
                 ("notification_dwell_secs".into(), format!("{:.1}", self.notification_dwell_secs.clamp(2.0, 10.0))),
                 ("read_notifications".into(),(self.read_notifications as u8).to_string()),
                 ("wechat_notifications".into(),(self.wechat_notifications as u8).to_string()),

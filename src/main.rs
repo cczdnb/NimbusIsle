@@ -735,7 +735,7 @@ impl eframe::App for Shell {
             yunyu::desk_pet::set_session(&id, &source, phase, &step);
             yunyu::desk_pet::set_activity(self.app.desk_pet_activity());
             if yunyu::desk_pet::sync(&mut self.app.settings.desk_pet, anchor.as_ref()) { self.app.settings.save(); }
-            if show { ctx.request_repaint_after(Duration::from_millis(33)); }
+            if show { ctx.request_repaint_after(Duration::from_millis(if yunyu::desk_pet::offwork_run_active() { 16 } else { 33 })); }
             if self.app.offwork_cover() {
                 let bounds:Vec<_>=self.app.displays.iter().map(|d|d.bounds).collect();
                 for bounds in bounds { native.keep_above_top_bar(bounds); }

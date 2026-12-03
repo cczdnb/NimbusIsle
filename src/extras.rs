@@ -1384,6 +1384,44 @@ impl App {
         ui.separator();
         setting_row(ui,"倒计时专属表情","打开后按上下班时段播放专属表情。关掉则用现在的表情。",&mut self.settings.offwork_own_faces);
         ui.separator();
+        let mut ending_idx: u8 = if self.settings.offwork_ending == "desk_pet" { 1 } else { 0 };
+        settings_control_row_right(ui, "最后 5 秒", |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                settings_segmented(ui, &mut ending_idx, &[(0u8, "全屏黑屏"), (1u8, "桌宠跑路")], 74.0);
+                if ending_idx == 1 {
+                    let demoing = crate::desk_pet::offwork_demo_state().is_some();
+                    let can_demo = self.settings.desk_pet.enabled && !crate::desk_pet::paused();
+                    let label = if demoing { "停止" } else { "试看" };
+                    let btn = egui::Button::new(egui::RichText::new(label).size(12.0))
+                        .corner_radius(8.0)
+                        .min_size(egui::vec2(48.0, 26.0));
+                    if ui.add_enabled(can_demo || demoing, btn).clicked() {
+                        if demoing {
+                            crate::desk_pet::stop_offwork_demo();
+                        } else {
+                            crate::desk_pet::start_offwork_demo();
+                        }
+                    }
+                }
+            });
+        });
+        let next_ending = if ending_idx == 1 { "desk_pet" } else { "blackout" };
+        if self.settings.offwork_ending != next_ending {
+            self.settings.offwork_ending = next_ending.into();
+            if next_ending != "desk_pet" {
+                crate::desk_pet::stop_offwork_demo();
+            }
+            self.settings.save();
+        }
+        if self.settings.offwork_ending == "desk_pet" {
+            if !self.settings.desk_pet.enabled || crate::desk_pet::paused() {
+                settings_hint(ui, "桌宠未开启或已暂停，到点时不会黑屏，也不会播放跑路动作。");
+            } else {
+                settings_hint(ui, "前 5 分钟提前庆祝；最后 1 分钟桌宠下来蓄力倒数，最后 5 秒冲出屏幕，停几秒后从传送门不情愿地回来。");
+            }
+        }
+        ui.separator();
         let finale_path = self.settings.offwork_finale.to_ascii_lowercase();
         let using_custom = finale_path.ends_with(".gif") || finale_path.ends_with(".png");
         let custom_label = if finale_path.ends_with(".gif") { "自定义 GIF" } else if finale_path.ends_with(".png") { "自定义 PNG" } else { "自定义" };
@@ -1417,7 +1455,11 @@ impl App {
         if !self.offwork_finale_note().is_empty() {
             settings_hint(ui, self.offwork_finale_note());
         }
-        settings_hint(ui, if using_custom { "再点一次自定义可以换一张。最后 5 秒仍是黑底白字。" } else { "点自定义可以换成 PNG 或 GIF。最后 5 秒仍是黑底白字。" });
+        settings_hint(ui, if self.settings.offwork_ending == "desk_pet" {
+            if using_custom { "再点一次自定义可以换一张。桌宠跑路模式下不触发黑屏。" } else { "点自定义可以换成 PNG 或 GIF。桌宠跑路模式下不触发黑屏。" }
+        } else {
+            if using_custom { "再点一次自定义可以换一张。最后 5 秒仍是黑底白字。" } else { "点自定义可以换成 PNG 或 GIF。最后 5 秒仍是黑底白字。" }
+        });
         settings_hint(ui,"每天走到这个钟点。倒计时算进自动宽度；只有顶到屏幕边，才会先收起内存和 CPU。");
         let status=self.offwork_status();
         ui.label(egui::RichText::new(status).size(12.0).color(settings_color(&ui.ctx().clone(),Color32::from_gray(170),Color32::from_gray(90))));

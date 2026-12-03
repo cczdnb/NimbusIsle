@@ -340,11 +340,51 @@ pub struct Activity {
     pub music: bool,
     pub track: String,
     pub offwork: &'static str,
+    pub offwork_remain: i32,
     pub focus: &'static str,
     pub health: &'static str,
 }
 
 static ACTIVITY: std::sync::LazyLock<Mutex<Activity>> = std::sync::LazyLock::new(|| Mutex::new(Activity::default()));
+static DEMO_RUN: std::sync::LazyLock<Mutex<Option<std::time::Instant>>> = std::sync::LazyLock::new(|| Mutex::new(None));
+
+pub fn start_offwork_demo() {
+    if let Ok(mut slot) = DEMO_RUN.lock() {
+        *slot = Some(std::time::Instant::now());
+    }
+}
+
+pub fn stop_offwork_demo() {
+    if let Ok(mut slot) = DEMO_RUN.lock() {
+        *slot = None;
+    }
+}
+
+/// 返回正在试看时的 `(offwork阶段, 倒计时秒数)`；未试看或播完返回 `None`。
+pub fn offwork_demo_state() -> Option<(&'static str, i32)> {
+    let mut slot = DEMO_RUN.lock().ok()?;
+    let started = (*slot)?;
+    let elapsed = started.elapsed().as_secs_f32();
+    if elapsed < 3.0 {
+        Some(("ready_run", (8.0 - elapsed).ceil().clamp(6.0, 8.0) as i32))
+    } else if elapsed < 8.0 {
+        Some(("sprint", (8.0 - elapsed).ceil().clamp(1.0, 5.0) as i32))
+    } else if elapsed < 12.5 {
+        Some(("away", 0))
+    } else if elapsed < 17.4 {
+        Some(("portal_out", 0))
+    } else if elapsed < 19.2 {
+        Some(("crawl_back", 0))
+    } else {
+        *slot = None;
+        None
+    }
+}
+
+pub fn offwork_run_active() -> bool {
+    let act = activity_now();
+    matches!(act.offwork, "ready_run" | "sprint" | "away" | "portal_out" | "crawl_back")
+}
 
 pub fn set_activity(next: Activity) {
     if let Ok(mut slot) = ACTIVITY.lock() {

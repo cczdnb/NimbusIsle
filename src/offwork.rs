@@ -590,7 +590,8 @@ impl crate::app::App {
         let now = chrono::Local::now();
         let shown = phase(&now, &self.offwork_rule());
         let day = now.format("%Y-%m-%d").to_string();
-        let (state, caption) = step_finale(self.offwork.finale, &self.offwork.finale_day, &day, &shown, self.t, visible);
+        let blackout = self.settings.offwork_ending != "desk_pet";
+        let (state, caption) = step_finale(self.offwork.finale, &self.offwork.finale_day, &day, &shown, self.t, visible, blackout);
         self.offwork.finale_day = day;
         self.offwork.finale = state;
         self.offwork.caption = caption;
@@ -618,7 +619,7 @@ impl crate::app::App {
     }
 
     pub fn offwork_cover(&self) -> bool {
-        matches!(self.offwork.caption, FinaleCaption::Flash(_) | FinaleCaption::Black)
+        self.settings.offwork_ending != "desk_pet" && matches!(self.offwork.caption, FinaleCaption::Flash(_) | FinaleCaption::Black)
     }
 
     fn cover_number_spots(&self, ui: &eframe::egui::Ui, screen: eframe::egui::Rect) -> Vec<(eframe::egui::Pos2, f32)> {
@@ -914,7 +915,7 @@ fn finale_texture(ctx: &eframe::egui::Context) -> eframe::egui::TextureHandle {
     texture
 }
 
-fn step_finale(mut state: Finale, stored_day: &str, day: &str, shown: &Phase, now: f64, visible: bool) -> (Finale, FinaleCaption) {
+fn step_finale(mut state: Finale, stored_day: &str, day: &str, shown: &Phase, now: f64, visible: bool, blackout: bool) -> (Finale, FinaleCaption) {
     if stored_day != day {
         state = Finale::Idle;
     }
@@ -929,15 +930,15 @@ fn step_finale(mut state: Finale, stored_day: &str, day: &str, shown: &Phase, no
     }
     match (state, remain) {
         (Finale::Done, _) => (Finale::Done, FinaleCaption::None),
-        (Finale::Black { until }, _) if now >= until => (Finale::Done, FinaleCaption::None),
+        (Finale::Black { until }, _) if now >= until || !blackout => (Finale::Done, FinaleCaption::None),
         (Finale::Black { until }, _) => (Finale::Black { until }, if visible { FinaleCaption::Black } else { FinaleCaption::None }),
         (_, None) => (Finale::Idle, FinaleCaption::None),
         (_, Some(remain)) if remain > 60 => (Finale::Idle, FinaleCaption::None),
-        (Finale::Seconds, Some(0)) if visible => (Finale::Black { until: now + BLACK_HOLD }, FinaleCaption::Black),
+        (Finale::Seconds, Some(0)) if visible && blackout => (Finale::Black { until: now + BLACK_HOLD }, FinaleCaption::Black),
         (Finale::Seconds, Some(0)) => (Finale::Done, FinaleCaption::None),
         (_, Some(0)) => (Finale::Idle, FinaleCaption::None),
         (state, Some(_)) if !visible => (state, FinaleCaption::None),
-        (_, Some(remain)) if (1..=5).contains(&remain) => (Finale::Seconds, FinaleCaption::Flash(remain)),
+        (_, Some(remain)) if (1..=5).contains(&remain) && blackout => (Finale::Seconds, FinaleCaption::Flash(remain)),
         (_, Some(remain)) => (Finale::Seconds, FinaleCaption::Seconds(remain)),
     }
 }
@@ -1287,7 +1288,7 @@ mod tests {
     }
 
     fn finale(state: Finale, shown: &Phase, now: f64, visible: bool) -> (Finale, FinaleCaption) {
-        step_finale(state, "2026-11-20", "2026-11-20", shown, now, visible)
+        step_finale(state, "2026-11-20", "2026-11-20", shown, now, visible, true)
     }
 
     #[test]
@@ -1339,8 +1340,12 @@ mod tests {
         let (state, caption) = finale(Finale::Black { until: 30.0 }, &counting(90), 20.0, true);
         assert_eq!((state, caption), (Finale::Idle, FinaleCaption::None), "黑屏期间改晚也立刻开始新的一轮");
 
-        let (state, caption) = step_finale(Finale::Done, "2026-11-19", "2026-11-20", &counting(8 * 3600), 0.0, true);
+        let (state, caption) = step_finale(Finale::Done, "2026-11-19", "2026-11-20", &counting(8 * 3600), 0.0, true, true);
         assert_eq!((state, caption), (Finale::Idle, FinaleCaption::None), "第二天重新开始");
+        let (s5, c5) = step_finale(Finale::Seconds, "2026-11-20", "2026-11-20", &counting(5), 0.0, true, false);
+        assert_eq!((s5, c5), (Finale::Seconds, FinaleCaption::Seconds(5)), "桌宠跑路模式下最后 5 秒不触发全屏黑屏");
+        let (s0, c0) = step_finale(s5, "2026-11-20", "2026-11-20", &Phase::Ready { leave_at: 1_800_000_000 }, 5.0, true, false);
+        assert_eq!((s0, c0), (Finale::Done, FinaleCaption::None), "桌宠跑路模式下到点直接结束不黑屏");
     }
 
     #[test]

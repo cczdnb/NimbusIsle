@@ -14,7 +14,7 @@ function blip(name) {
   audio.currentTime = 0;
   audio.play().catch(() => {});
 }
-let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '', act: '', actText: '', eco: false, phones: false, hint: '', music: false, musicTrack: '', offwork: '', focus: '', health: '' };
+let opts = { purrPet: true, purrSleep: false, privacy: false, layout: '65', opacity: 1, engine: '3d', fur: true, character: 'classic', coat: 'tuxedo', species: 'cat', viewer: false, keySound: true, mouseSound: true, veil: false, mood: '', act: '', actText: '', eco: false, phones: false, hint: '', music: false, musicTrack: '', offwork: '', offworkRemain: 0, offworkDir: -1, focus: '', health: '' };
 let prevFocus = '', restBubbleUntil = 0, restBubbleTimer = 0;
 let appliedLayout = '65';
 const mood = {
@@ -238,6 +238,8 @@ function apply(message) {
     music: !!opts.music,
     musicTrack: opts.musicTrack || '',
     offwork: opts.offwork || '',
+    offworkRemain: +opts.offworkRemain || 0,
+    offworkDir: +opts.offworkDir || -1,
     focus: opts.focus || '',
     health: opts.health || '',
   });
@@ -297,7 +299,13 @@ function positionBubble() {
 
 function showBubble() {
   if (!bubble) return;
-  const extra = opts.offwork === 'finale' ? '快下班啦！'
+  const rem = +opts.offworkRemain || 0;
+  const extra = (opts.offwork === 'celebrate' || opts.offwork === 'finale') ? '快下班啦！'
+    : opts.offwork === 'ready_run' ? (rem > 0 ? (rem <= 10 ? `${rem}!` : `倒数 ${rem}s`) : '准备跑路...')
+    : opts.offwork === 'sprint' ? (rem > 1 ? `${rem}! 跑路！` : '下班咯！')
+    : opts.offwork === 'away' ? ''
+    : opts.offwork === 'portal_out' ? '不想回来...'
+    : opts.offwork === 'crawl_back' ? '回去扒着...'
     : opts.health === 'drink' ? '喝口水吧'
     : opts.health === 'stand' ? '起来活动下'
     : (performance.now() < restBubbleUntil ? '休息一下' : '');
